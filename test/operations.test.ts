@@ -1,0 +1,373 @@
+// The operations over a scripted core: each is one call with the caller attached, and each answer is rendered for
+// the model. What the core answers is sample.ts; what reached it is in the core's requests.
+
+import { afterEach, describe, expect, it } from "vitest";
+import { createCore } from "../src/core.ts";
+import { createOperations, type Operations } from "../src/operations.ts";
+import type { ReadResult, WaitResult } from "../src/protocol.ts";
+import { refusal, type Script, type ScriptedCore, startCore } from "./core-fixture.ts";
+import { build, CALLER, NOW, review, script, shell } from "./sample.ts";
+
+describe("the operations", () => {
+	let scripted: ScriptedCore | undefined;
+	afterEach(async () => {
+		await scripted?.close();
+	});
+
+	/** Operations for Pi running in `caller`, over a core answering the sample script with `overrides`. */
+	async function over(options: { caller?: string | null; overrides?: Script } = {}): Promise<Operations> {
+		scripted = await startCore(script(options.overrides));
+		const caller = options.caller === null ? undefined : (options.caller ?? CALLER);
+		return createOperations({ core: createCore(scripted.endpoint), caller, now: () => NOW });
+	}
+	const requests = () => scripted?.requests.map(({ method, params }) => ({ method, params }));
+
+	it("lists the live terminals one per line, and the finished ones only when asked", async () => {
+		const operations = await over();
+
+		const live = await operations.list();
+		const all = await operations.list({ all: true });
+
+		expect(live.text).toBe(
+			[
+				"2 live terminals:",
+				"- t3 · live, started 3h ago · no status · /bin/zsh · /home/me",
+				'- t7 "review" · live, started 2m ago · working (turn 3) · template reviewer · claude "Review only src/x.rs. Read-only; no subagents." · /home/me/repo · child of t3',
+				"(2 finished, not shown; all: true lists them)",
+			].join("\n"),
+		);
+		expect(all.text).toBe(
+			[
+				"3 terminals:",
+				"- t3 · live, started 3h ago · no status · /bin/zsh · /home/me",
+				'- t7 "review" · live, started 2m ago · working (turn 3) · template reviewer · claude "Review only src/x.rs. Read-only; no subagents." · /home/me/repo · child of t3',
+				'- t9 "build" · finished: exited (code 0), 1m ago · cargo build --release · /home/me/repo · child of t3',
+			].join("\n"),
+		);
+		expect(requests()).toEqual([
+			{ method: "terminal.list", params: { all: false } },
+			{ method: "terminal.list", params: { all: true } },
+		]);
+		expect(live.result).toEqual({ terminals: [shell, review], machines: [], hidden_finished: 2 });
+	});
+
+	it("names the machines a listing includes, with why their line is as it is", async () => {
+		const operations = await over({
+			overrides: {
+				"terminal.list": {
+					terminals: [],
+					hidden_finished: 0,
+					machines: [
+						{ id: "m1", name: "vps", host: "vps", target: "vps", state: "connected", version: "0.1.23" },
+						{
+							id: "m2",
+							name: "box",
+							host: "box",
+							target: "box",
+							state: "needs_login",
+							version: "0.1.23",
+							why: "login failed",
+						},
+					],
+				},
+			},
+		});
+
+		expect((await operations.list()).text).toBe("No live terminals.\nMachines: vps (connected) · box (login failed)");
+	});
+
+	it("shows one terminal in detail, and the caller's own when none is named", async () => {
+		const operations = await over();
+
+		const own = await operations.get();
+		const other = await operations.get("review");
+
+		expect(requests()).toEqual([
+			{ method: "terminal.get", params: { terminal: "t3", caller: "t3" } },
+			{ method: "terminal.get", params: { terminal: "review", caller: "t3" } },
+		]);
+		expect(other.text).toBe(
+			[
+				't7 "review" · live, started 2m ago · working (turn 3) · template reviewer · claude "Review only src/x.rs. Read-only; no subagents." · /home/me/repo · child of t3',
+				'Program: claude "Review only src/x.rs. Read-only; no subagents."',
+				"Folder: /home/me/repo",
+				"Relations: parent t3 · labels role=review",
+				'Status: working, "Review", set 40s ago',
+			].join("\n"),
+		);
+		expect(own.text).toBe(
+			[
+				"t3 · live, started 3h ago · no status · /bin/zsh · /home/me",
+				"Program: /bin/zsh",
+				"Folder: /home/me",
+				"Status: none reported",
+			].join("\n"),
+		);
+	});
+
+	it("names no terminal and sends nothing when there is no terminal to default to", async () => {
+		const operations = await over({ caller: null });
+
+		await expect(operations.get()).rejects.toThrow(/Name a terminal/);
+		await expect(operations.read()).rejects.toThrow(/Name a terminal/);
+		expect(requests()).toEqual([]);
+	});
+
+	it("reads a terminal's screen and history, marking first what may be missing", async () => {
+		const operations = await over({
+			overrides: {
+				"terminal.read": (params): ReadResult =>
+					params.lines
+						? { text: "history\nscreen", complete: false, how: "history", why: "gap" }
+						: { text: "screen", complete: true, how: "screen" },
+			},
+		});
+
+		const history = await operations.read("t7", 40);
+
+		expect(history.text).toBe(
+			"[incomplete: it scrolled past blank rows taller than the screen, so rows in between may be missing]\nhistory\nscreen",
+		);
+		expect((await operations.read()).text).toBe("screen");
+		expect(requests()).toEqual([
+			{ method: "terminal.read", params: { terminal: "t7", lines: 40, caller: "t3" } },
+			{ method: "terminal.read", params: { terminal: "t3", caller: "t3" } },
+		]);
+	});
+
+	it("starts a program in a new terminal of the caller's and says whether its first message was sent", async () => {
+		const operations = await over();
+
+		const started = await operations.run({ argv: ["claude"], name: "review", cwd: "/home/me/repo" });
+
+		expect(requests()).toEqual([
+			{ method: "terminal.run", params: { argv: ["claude"], name: "review", cwd: "/home/me/repo", caller: "t3" } },
+		]);
+		expect(started.text).toBe(
+			[
+				'Started t7 "review" · live, started 0s ago · working (turn 1) · template reviewer · claude "Review only src/x.rs. Read-only; no subagents." · /home/me/repo · child of t3',
+				"First message: sent",
+			].join("\n"),
+		);
+	});
+
+	it("says when a template's first message did not reach the agent, and what to do about it", async () => {
+		const operations = await over({
+			overrides: { "terminal.run": { ...review, first_message: { sent: false, reason: "agent not ready" } } },
+		});
+
+		const report = await operations.run({ argv: ["reviewer", "Review src/x.rs"] });
+
+		expect(report.text).toContain("First message: NOT sent (agent not ready). Read t7, resolve its readiness");
+	});
+
+	it("waits for a program it started when asked, returning how that ended and what it printed", async () => {
+		const operations = await over({
+			overrides: {
+				"terminal.run": {
+					...build,
+					finished_ms: NOW,
+					wait: { terminal: "t9", ended: true, reason: "exit", turn: 0, exit_code: 0 },
+					output: "Compiling\nDone",
+				},
+			},
+		});
+
+		const report = await operations.run({ line: "cargo build --release", name: "build", wait: true, timeout: 30 });
+
+		expect(requests()).toEqual([
+			{
+				method: "terminal.run",
+				params: { line: "cargo build --release", name: "build", wait: true, timeout: 30, caller: "t3" },
+			},
+		]);
+		expect(report.text).toBe(
+			[
+				'Started t9 "build" · finished: exited (code 0), 0s ago · cargo build --release · /home/me/repo · child of t3',
+				"t9 · ended (code 0), turn 0",
+				"Output:",
+				"Compiling",
+				"Done",
+			].join("\n"),
+		);
+	});
+
+	it("refuses a program given both as argv and as a shell line, and starts nothing", async () => {
+		const operations = await over();
+
+		await expect(operations.run({ argv: ["ls"], line: "ls -l" })).rejects.toThrow(/either argv or a shell line/);
+		expect(requests()).toEqual([]);
+	});
+
+	it("sends text and reports the turn it started, or that it did not start one", async () => {
+		const operations = await over({
+			overrides: {
+				"terminal.send": {
+					turn: 4,
+					started: true,
+					status: "working",
+					wait: { terminal: "t7", ended: true, reason: "status", status: "done", turn: 4 },
+				},
+			},
+		});
+
+		const report = await operations.send("t7", "Focus on the first bug", {
+			onlyIf: "working",
+			wait: true,
+			timeout: 60,
+		});
+
+		expect(requests()).toEqual([
+			{
+				method: "terminal.send",
+				params: {
+					terminal: "t7",
+					text: "Focus on the first bug",
+					if: "working",
+					wait: true,
+					timeout: 60,
+					caller: "t3",
+				},
+			},
+		]);
+		expect(report.text).toBe("Sent to t7: working (turn 4)\nt7 · done (turn 4)");
+	});
+
+	it("warns when a send did not start a turn, so the model reads before resending", async () => {
+		const operations = await over({ overrides: { "terminal.send": { turn: 4, started: false, status: "idle" } } });
+
+		expect((await operations.send("t7", "go on")).text).toBe(
+			"Sent to t7: idle (turn 4); it has not started working, so read its screen before resending",
+		);
+	});
+
+	it("lets a refusal through as the error it is, kind and hint kept", async () => {
+		const operations = await over({
+			overrides: {
+				"terminal.send": refusal(
+					"blocked",
+					"review is blocked: a person is needed",
+					"read its screen and ask your user",
+				),
+			},
+		});
+
+		await expect(operations.send("t7", "just answer yes")).rejects.toMatchObject({
+			kind: "blocked",
+			hint: "read its screen and ask your user",
+		});
+	});
+
+	const WAITS: Array<[string, WaitResult, string]> = [
+		["on a status", { terminal: "t7", ended: true, reason: "status", status: "done", turn: 4 }, "t7 · done (turn 4)"],
+		[
+			"on an exit",
+			{ terminal: "t9", ended: true, reason: "exit", turn: 1, exit_code: 0 },
+			"t9 · ended (code 0), turn 1",
+		],
+		[
+			"on a signal",
+			{ terminal: "t9", ended: true, reason: "exit", turn: 1, signal: 15 },
+			"t9 · ended (signal 15), turn 1",
+		],
+		[
+			"on a timeout",
+			{ terminal: "t7", ended: false, reason: "timeout", status: "working", turn: 3 },
+			"t7 · still working (turn 3): the wait timed out, a check-in and not a failure; wait again in a new call",
+		],
+		[
+			"on output",
+			{ terminal: "t9", ended: true, reason: "output", status: null, turn: 0 },
+			't9 · printed "ready": read it for the output (now running)',
+		],
+		[
+			"on a send that started nothing",
+			{ terminal: "t7", ended: true, reason: "not_started", status: "idle", turn: 3 },
+			"t7 · the send did not start a turn (now idle): read its screen before deciding, and do not blindly resend",
+		],
+		[
+			"on a message",
+			{ terminal: "t3", ended: false, reason: "message", from: "t7", turn: 0 },
+			"A message from t7 ended the wait; it arrives as your next input.",
+		],
+	];
+
+	it.each(WAITS)("waits on one terminal and renders how it ended %s", async (_case, wait, expected) => {
+		const operations = await over({ overrides: { "terminal.wait": wait } });
+
+		const report = await operations.wait({ terminal: wait.terminal }, { output: "ready", timeout: 5 });
+
+		expect(requests()).toEqual([
+			{ method: "terminal.wait", params: { terminal: wait.terminal, output: "ready", timeout: 5, caller: "t3" } },
+		]);
+		expect(report.text).toBe(expected);
+	});
+
+	it("waits on the caller's children and renders each", async () => {
+		const waiting: WaitResult = {
+			terminal: "t3",
+			ended: false,
+			reason: "children",
+			turn: 0,
+			children: [
+				{ terminal: "t7", ended: true, reason: "status", status: "done", turn: 4 },
+				{ terminal: "t8", ended: false, reason: "running", turn: 2 },
+			],
+		};
+		const operations = await over({ overrides: { "terminal.wait": waiting } });
+
+		const report = await operations.wait({ children: "all" });
+
+		expect(requests()).toEqual([
+			{ method: "terminal.wait", params: { terminal: "t3", children: "all", caller: "t3" } },
+		]);
+		expect(report.text).toBe(
+			[
+				"The children of t3 are still working: wait again in a new call",
+				"  t7 · done (turn 4)",
+				"  t8 · still working (turn 2)",
+			].join("\n"),
+		);
+	});
+
+	it.each([
+		["all", "None of the children of t3 is working"],
+		["any", "News from the children of t3"],
+	] as const)("says when a children wait over %s has ended", async (mode, expected) => {
+		const operations = await over({
+			overrides: { "terminal.wait": { terminal: "t3", ended: true, reason: "children", turn: 0, children: [] } },
+		});
+
+		expect((await operations.wait({ children: mode })).text).toBe(expected);
+	});
+
+	it("has no children to wait for outside a Herdr Core terminal, and says so", async () => {
+		const operations = await over({ caller: null });
+
+		await expect(operations.wait({ children: "any" })).rejects.toThrow(/no children to wait for/);
+		expect(requests()).toEqual([]);
+	});
+
+	it("ends a terminal's program and removes its record when asked", async () => {
+		const operations = await over();
+
+		const ended = await operations.kill("t9", { remove: true });
+
+		expect(requests()).toEqual([
+			{ method: "terminal.kill", params: { terminal: "t9", caller: "t3" } },
+			{ method: "terminal.rm", params: { terminal: "t9", caller: "t3" } },
+		]);
+		expect(ended.text).toBe(
+			't9 "build" · finished: killed (signal 15), 1m ago · cargo build --release · /home/me/repo · child of t3 · removed',
+		);
+	});
+
+	it("leaves a terminal that is still live after a kill in place", async () => {
+		const operations = await over({ overrides: { "terminal.kill": shell } });
+
+		const report = await operations.kill("t3", { remove: true });
+
+		expect(report.text).toBe("t3 · live, started 3h ago · no status · /bin/zsh · /home/me · not removed: still live");
+		expect(requests()?.map((request) => request.method)).toEqual(["terminal.kill"]);
+	});
+});

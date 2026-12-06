@@ -1,0 +1,418 @@
+/**
+ * The operations behind the tools: what an agent does with Herdr Core, each as one call with the Caller attached and
+ * its answer rendered for the model. The tools call these and nothing below them; the raw tool shares only the Core.
+ * The rendering lives here because what the model should read of a terminal is a decision about Herdr Core's records,
+ * not about Pi.
+ */
+import type { Core } from "./core.ts";
+import type {
+	Address,
+	FirstMessage,
+	Json,
+	MachineView,
+	RunParams,
+	RunResult,
+	SendResult,
+	Terminal,
+	WaitReason,
+	WaitResult,
+} from "./protocol.ts";
+
+/** What an operation returns: the text the model reads, and Herdr Core's own result for logs. */
+export type Report = { text: string; result: unknown };
+
+export type OperationsOptions = {
+	core: Core;
+	/** The terminal Pi runs in. A call that needs a terminal and is given none uses it; without one, it says so. */
+	caller?: Address;
+	/** The clock ages are read from; tests fix it. */
+	now?: () => number;
+};
+
+/** A program to start in a new terminal. Give either `argv` or a shell `line`; a template is named by `argv[0]`, its task following. */
+export type RunSpec = {
+	argv?: string[];
+	line?: string;
+	/** A name unique among the live terminals. */
+	name?: string;
+	cwd?: string;
+	/** Another machine, as `machine.list` names it. */
+	on?: string;
+	labels?: Record<string, string>;
+	/** Bring the terminal back in place after it is lost. */
+	keep?: boolean;
+	/** Keep it running when the caller's program ends; by default a child ends with its parent. */
+	outliveParent?: boolean;
+	/** Keep Herdr Core from typing notes about it into its parent. */
+	noNotify?: boolean;
+	/** Remove it once it has exited and the caller has its exit code. */
+	removeAfterExit?: boolean;
+	/** Wait until it is not working, and return how that ended; by default the call returns once it runs. */
+	wait?: boolean;
+	/** Seconds before that wait checks in; Herdr Core's default is 180. */
+	timeout?: number;
+};
+
+export type SendOptions = {
+	/** Type even while the program is blocked: it may answer its dialog. Never use it to bypass a permission decision. */
+	force?: boolean;
+	/** Only type if the status is exactly this word. */
+	onlyIf?: "idle" | "working";
+	/** Then wait for the turn this send starts. */
+	wait?: boolean;
+	/** Seconds before that wait checks in. */
+	timeout?: number;
+};
+
+export type WaitTarget = { terminal: Address } | { children: "any" | "all" };
+
+export type WaitOptions = {
+	/** For a program without a status: end once it printed this text after the wait started. */
+	output?: string;
+	/** Seconds before the wait checks in; Herdr Core's default is 180. */
+	timeout?: number;
+};
+
+/** What an agent does with Herdr Core. A call whose signal aborts ends at once, without an answer. */
+export type Operations = {
+	/** The live terminals, or every terminal, one line each. */
+	list(options?: { all?: boolean }, signal?: AbortSignal): Promise<Report>;
+	/** One terminal in detail: the one named, else the caller's own. */
+	get(terminal?: Address, signal?: AbortSignal): Promise<Report>;
+	/** A terminal's screen, and `lines` lines of history above it. */
+	read(terminal?: Address, lines?: number, signal?: AbortSignal): Promise<Report>;
+	/** A program started in a new terminal, a child of the caller's. */
+	run(spec: RunSpec, signal?: AbortSignal): Promise<Report>;
+	/** Text pasted into a terminal and submitted, as a person would type it. */
+	send(terminal: Address, text: string, options?: SendOptions, signal?: AbortSignal): Promise<Report>;
+	/** Until a terminal is no longer working, or until news comes from the caller's children. */
+	wait(target: WaitTarget, options?: WaitOptions, signal?: AbortSignal): Promise<Report>;
+	/** A terminal's program ended; the terminal removed too when asked and finished. */
+	kill(terminal: Address, options?: { remove?: boolean }, signal?: AbortSignal): Promise<Report>;
+};
+
+/** The parameters to send: the given ones without their undefined entries, so Herdr Core applies its own defaults. */
+function sent<T extends Record<string, Json | undefined>>(parameters: T): T {
+	return Object.fromEntries(Object.entries(parameters).filter(([, value]) => value !== undefined)) as T;
+}
+
+/** Narrows a list of optional parts to those present, for joining. */
+const present = <T>(part: T | undefined): part is T => part !== undefined;
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/** The units an age is given in, largest first: the first one the elapsed time fills is the one used. */
+const AGES: ReadonlyArray<readonly [unit: string, length: number]> = [
+	["d", DAY],
+	["h", HOUR],
+	["m", MINUTE],
+	["s", 1000],
+];
+
+/** An age in one unit: `40s ago`, `2m ago`, `3h ago`, `2d ago`. */
+function ago(then: number, now: number): string {
+	const elapsed = Math.max(0, now - then);
+	for (const [unit, length] of AGES) {
+		if (elapsed >= length) return `${Math.floor(elapsed / length)}${unit} ago`;
+	}
+	return "0s ago";
+}
+
+const typed = (argument: string): string => (/[\s"]/.test(argument) ? JSON.stringify(argument) : argument);
+
+function command(argv: string[], limit = 100): string {
+	const line = argv.map(typed).join(" ");
+	return line.length > limit ? `${line.slice(0, limit - 1)}…` : line;
+}
+
+const titled = (terminal: Terminal): string => `${terminal.address}${terminal.name ? ` "${terminal.name}"` : ""}`;
+
+function ending(code: number | null | undefined, signal: number | null | undefined): string {
+	if (code !== null && code !== undefined) return `code ${code}`;
+	if (signal !== null && signal !== undefined) return `signal ${signal}`;
+	return "no code";
+}
+
+/** `live` and since when, or how the program ended and when. */
+function life(terminal: Terminal, now: number): string {
+	if (terminal.state !== "finished") return `live, started ${ago(terminal.created_ms, now)}`;
+	const detail =
+		terminal.exit_code != null || terminal.signal != null ? ` (${ending(terminal.exit_code, terminal.signal)})` : "";
+	return `finished: ${terminal.reason ?? "ended"}${detail}, ${ago(terminal.finished_ms ?? terminal.created_ms, now)}`;
+}
+
+/** What the program said it is doing, or that it never said: a program without a status works until it exits. */
+function standing(terminal: Terminal): string | undefined {
+	if (terminal.status) return `${terminal.status.state} (turn ${terminal.turn ?? 0})`;
+	return terminal.state === "live" ? "no status" : undefined;
+}
+
+function summary(terminal: Terminal, now: number): string {
+	return [
+		titled(terminal),
+		life(terminal, now),
+		standing(terminal),
+		terminal.template ? `template ${terminal.template}` : undefined,
+		command(terminal.argv),
+		terminal.cwd,
+		terminal.parent ? `child of ${terminal.parent}` : undefined,
+	]
+		.filter(present)
+		.join(" · ");
+}
+
+function folder(terminal: Terminal): string {
+	const current = terminal.foreground?.cwd;
+	return current && current !== terminal.cwd ? `${terminal.cwd} (now ${current})` : terminal.cwd;
+}
+
+function labels(labels: Record<string, string> | undefined): string | undefined {
+	if (!labels) return undefined;
+	const pairs = Object.entries(labels).map(([key, value]) => `${key}=${value}`);
+	return pairs.length > 0 ? `labels ${pairs.join(", ")}` : undefined;
+}
+
+function relations(terminal: Terminal): string | undefined {
+	const parts = [
+		terminal.parent ? `parent ${terminal.parent}` : undefined,
+		labels(terminal.labels),
+		terminal.keep ? "kept" : undefined,
+		terminal.parent && terminal.notify === false ? "no notes to its parent" : undefined,
+	].filter(present);
+	return parts.length > 0 ? parts.join(" · ") : undefined;
+}
+
+function standingDetail(terminal: Terminal, now: number): string {
+	const status = terminal.status;
+	if (!status) return "Status: none reported";
+	const parts = [
+		status.state,
+		status.title ? `"${status.title}"` : undefined,
+		status.msg,
+		terminal.status_ms ? `set ${ago(terminal.status_ms, now)}` : undefined,
+	].filter(present);
+	return `Status: ${parts.join(", ")}`;
+}
+
+function line(label: string, value: string | undefined): string | undefined {
+	return value === undefined ? undefined : `${label}: ${value}`;
+}
+
+function detail(terminal: Terminal, now: number): string {
+	return [
+		summary(terminal, now),
+		`Program: ${command(terminal.argv, 400)}`,
+		`Folder: ${folder(terminal)}`,
+		line("Relations", relations(terminal)),
+		standingDetail(terminal, now),
+	]
+		.filter(present)
+		.join("\n");
+}
+
+/** Why a read Herdr Core marked incomplete may be missing something, by the word it gave. */
+const LACKS: Record<string, string | undefined> = {
+	working: "only the screen is read while the program is working",
+	blocked: "only the screen is read while the program is blocked",
+	error: "only the screen is read while the program is in error",
+	gap: "it scrolled past blank rows taller than the screen, so rows in between may be missing",
+	unaligned: "it lost its place while scrolling, so older output is missing",
+};
+
+function lack(why: string | null | undefined): string {
+	const known = why ? LACKS[why] : undefined;
+	return known ?? `part of what was asked for may be missing${why ? ` (${why})` : ""}`;
+}
+
+function firstMessage(message: FirstMessage, address: Address): string {
+	if (message.sent) return "First message: sent";
+	return `First message: NOT sent (${message.reason ?? "no reason given"}). Read ${address}, resolve its readiness (a dialog may need an answer), then send the task; do not blindly resend.`;
+}
+
+type WaitContext = { output?: string; timeout?: number | undefined; children?: "any" | "all" };
+type Outcome = (wait: WaitResult, context: WaitContext) => string;
+
+function childrenOutcome(wait: WaitResult, context: WaitContext): string {
+	const children = (wait.children ?? []).map((child) => `  ${outcome(child, {})}`);
+	return [childrenHead(wait, context.children), ...children].join("\n");
+}
+
+function childrenHead(wait: WaitResult, mode: "any" | "all" | undefined): string {
+	if (!wait.ended) return `The children of ${wait.terminal} are still working: wait again in a new call`;
+	return mode === "all"
+		? `None of the children of ${wait.terminal} is working`
+		: `News from the children of ${wait.terminal}`;
+}
+
+/** How each way a wait ended reads, by the reason Herdr Core gave. A reason it adds reads as it is. */
+const OUTCOMES = new Map<WaitReason, Outcome>([
+	["status", (wait) => `${wait.terminal} · ${wait.status ?? "not working"} (turn ${wait.turn})`],
+	["exit", (wait) => `${wait.terminal} · ended (${ending(wait.exit_code, wait.signal)}), turn ${wait.turn}`],
+	[
+		"output",
+		(wait, context) =>
+			`${wait.terminal} · printed ${JSON.stringify(context.output ?? "")}: read it for the output (now ${wait.status ?? "running"})`,
+	],
+	[
+		"timeout",
+		(wait) =>
+			`${wait.terminal} · still ${wait.status ?? "running"} (turn ${wait.turn}): the wait timed out, a check-in and not a failure; wait again in a new call`,
+	],
+	[
+		"not_started",
+		(wait) =>
+			`${wait.terminal} · the send did not start a turn (now ${wait.status ?? "without a status"}): read its screen before deciding, and do not blindly resend`,
+	],
+	["message", (wait) => `A message from ${wait.from ?? "a person"} ended the wait; it arrives as your next input.`],
+	["children", childrenOutcome],
+	["running", (wait) => `${wait.terminal} · still working (turn ${wait.turn})`],
+]);
+
+function outcome(wait: WaitResult, context: WaitContext): string {
+	const render =
+		OUTCOMES.get(wait.reason) ??
+		((other) => `${other.terminal} · ${other.reason}${other.status ? ` (${other.status})` : ""}`);
+	return render(wait, context);
+}
+
+function heading(count: number, all: boolean): string {
+	const scope = all ? "" : "live ";
+	if (count === 0) return `No ${scope}terminals.`;
+	return `${count} ${scope}terminal${count === 1 ? "" : "s"}:`;
+}
+
+function hiddenFinished(count: number): string | undefined {
+	return count > 0 ? `(${count} finished, not shown; all: true lists them)` : undefined;
+}
+
+function machineLine(machines: MachineView[]): string | undefined {
+	if (machines.length === 0) return undefined;
+	return `Machines: ${machines.map((machine) => `${machine.name} (${machine.why ?? machine.state})`).join(" · ")}`;
+}
+
+function runParams(spec: RunSpec, caller: Address | undefined): RunParams {
+	return sent({
+		argv: spec.argv?.length ? spec.argv : undefined,
+		line: spec.line,
+		name: spec.name,
+		cwd: spec.cwd,
+		on: spec.on,
+		labels: spec.labels,
+		keep: spec.keep,
+		outlive_parent: spec.outliveParent,
+		no_notify: spec.noNotify,
+		rm: spec.removeAfterExit,
+		wait: spec.wait,
+		timeout: spec.timeout,
+		caller,
+	});
+}
+
+function runReport(result: RunResult, spec: RunSpec, now: number): string {
+	const lines = [
+		`Started ${summary(result, now)}`,
+		result.first_message ? firstMessage(result.first_message, result.address) : undefined,
+		result.wait ? outcome(result.wait, { timeout: spec.timeout }) : undefined,
+		result.output ? `Output:\n${result.output}` : undefined,
+	];
+	return lines.filter(present).join("\n");
+}
+
+function sendReport(result: SendResult, terminal: Address, options: SendOptions): string {
+	const state = result.status ? `${result.status} (turn ${result.turn})` : `turn ${result.turn}`;
+	const idle = result.started === false ? "; it has not started working, so read its screen before resending" : "";
+	const lines = [
+		`Sent to ${terminal}: ${state}${idle}`,
+		result.wait ? outcome(result.wait, { timeout: options.timeout }) : undefined,
+	];
+	return lines.filter(present).join("\n");
+}
+
+export function createOperations(options: OperationsOptions): Operations {
+	const { core } = options;
+	const caller = options.caller;
+	const now = options.now ?? Date.now;
+
+	const target = (terminal: Address | undefined): Address => {
+		if (terminal) return terminal;
+		if (caller) return caller;
+		throw new Error(
+			"Name a terminal, its address (t7) or its name: this Pi runs in no Herdr Core terminal to default to.",
+		);
+	};
+	const requireCaller = (): Address => {
+		if (caller) return caller;
+		throw new Error("This Pi runs in no Herdr Core terminal, so it has no children to wait for: name a terminal.");
+	};
+	/** Removes a killed terminal's record; a live one has none to remove yet, as a kept one waits for its new shell. */
+	const remove = async (terminal: Terminal, signal: AbortSignal | undefined): Promise<string> => {
+		if (terminal.state !== "finished") return "not removed: still live";
+		await core.call("terminal.rm", sent({ terminal: terminal.address, caller }), signal);
+		return "removed";
+	};
+
+	return {
+		async list(options = {}, signal) {
+			const all = options.all === true;
+			const result = await core.call("terminal.list", { all }, signal);
+			const lines = [
+				heading(result.terminals.length, all),
+				...result.terminals.map((terminal) => `- ${summary(terminal, now())}`),
+				all ? undefined : hiddenFinished(result.hidden_finished),
+				machineLine(result.machines),
+			];
+			return { text: lines.filter(present).join("\n"), result };
+		},
+
+		async get(terminal, signal) {
+			const result = await core.call("terminal.get", sent({ terminal: target(terminal), caller }), signal);
+			return { text: detail(result, now()), result };
+		},
+
+		async read(terminal, lines, signal) {
+			const result = await core.call("terminal.read", sent({ terminal: target(terminal), caller, lines }), signal);
+			const note = result.complete ? "" : `[incomplete: ${lack(result.why)}]\n`;
+			return { text: note + result.text, result };
+		},
+
+		async run(spec, signal) {
+			if (spec.argv?.length && spec.line) {
+				throw new Error("Start a program with either argv or a shell line, not both.");
+			}
+			const result = await core.call("terminal.run", runParams(spec, caller), signal);
+			return { text: runReport(result, spec, now()), result };
+		},
+
+		async send(terminal, text, options = {}, signal) {
+			const params = sent({
+				terminal,
+				text,
+				caller,
+				force: options.force,
+				if: options.onlyIf,
+				wait: options.wait,
+				timeout: options.timeout,
+			});
+			const result = await core.call("terminal.send", params, signal);
+			return { text: sendReport(result, terminal, options), result };
+		},
+
+		async wait(target, options = {}, signal) {
+			// With `children`, whose children: the caller's own.
+			const children = "children" in target ? target.children : undefined;
+			const terminal = "children" in target ? requireCaller() : target.terminal;
+			const params = sent({ terminal, children, output: options.output, timeout: options.timeout, caller });
+			const result = await core.call("terminal.wait", params, signal);
+			const context: WaitContext = { output: options.output, timeout: options.timeout, children };
+			return { text: outcome(result, context), result };
+		},
+
+		async kill(terminal, options = {}, signal) {
+			const result = await core.call("terminal.kill", sent({ terminal, caller }), signal);
+			const removal = options.remove ? ` · ${await remove(result, signal)}` : "";
+			return { text: `${summary(result, now())}${removal}`, result };
+		},
+	};
+}
