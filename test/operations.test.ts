@@ -6,7 +6,7 @@ import { createCore } from "../src/core.ts";
 import { createOperations, type Operations } from "../src/operations.ts";
 import type { ReadResult, WaitResult } from "../src/protocol.ts";
 import { refusal, type Script, type ScriptedCore, startCore } from "./core-fixture.ts";
-import { build, CALLER, NOW, review, script, shell } from "./sample.ts";
+import { build, CALLER, NOW, review, script, shell, WINDOW_LABELS } from "./sample.ts";
 
 describe("the operations", () => {
 	let scripted: ScriptedCore | undefined;
@@ -196,6 +196,105 @@ describe("the operations", () => {
 		const operations = await over();
 
 		await expect(operations.run({ argv: ["ls"], line: "ls -l" })).rejects.toThrow(/either argv or a shell line/);
+		expect(requests()).toEqual([]);
+	});
+
+	/** A core whose `terminal.get` answers the sample shell in the window's tab, with Pi in its folder `repo`. */
+	const IN_A_TAB: Script = {
+		"terminal.get": (params) =>
+			params.terminal === "t3"
+				? { ...shell, labels: WINDOW_LABELS, foreground: { pid: 4242, name: "pi", argv: ["pi"], cwd: "/home/me/repo" } }
+				: { ...review },
+	};
+
+	it("places a split beside this Pi through the labels of its tab: same space and tab, in this Pi's folder, outliving this Pi", async () => {
+		const operations = await over({ overrides: IN_A_TAB });
+
+		const report = await operations.run({ argv: ["pi"], name: "peer", place: "split", labels: { role: "peer" } });
+
+		expect(requests()).toEqual([
+			{ method: "terminal.get", params: { terminal: "t3", caller: "t3" } },
+			{
+				method: "terminal.run",
+				params: {
+					argv: ["pi"],
+					name: "peer",
+					cwd: "/home/me/repo",
+					labels: { role: "peer", ...WINDOW_LABELS },
+					outlive_parent: true,
+					caller: "t3",
+				},
+			},
+		]);
+		expect(report.text).toContain("Herdr's window shows it beside this Pi, in the same tab.");
+	});
+
+	it("finds the tab up the chain of parents when this Pi is a child of the tab's own terminal", async () => {
+		const operations = await over({
+			caller: "t7",
+			overrides: {
+				"terminal.get": (params) => (params.terminal === "t3" ? { ...shell, labels: WINDOW_LABELS } : review),
+			},
+		});
+
+		await operations.run({ argv: ["pi"], place: "split" });
+
+		expect(requests()?.map(({ method, params }) => ({ method, params }))).toEqual([
+			{ method: "terminal.get", params: { terminal: "t7", caller: "t7" } },
+			{ method: "terminal.get", params: { terminal: "t3", caller: "t7" } },
+			{
+				method: "terminal.run",
+				params: { argv: ["pi"], cwd: "/home/me/repo", labels: WINDOW_LABELS, outlive_parent: true, caller: "t7" },
+			},
+		]);
+	});
+
+	it("places it in a new tab: the space of this Pi's tab, and a tab id of its own that the window has not seen", async () => {
+		const operations = await over({ overrides: IN_A_TAB });
+
+		const report = await operations.run({ argv: ["pi"], name: "review", place: "tab" });
+
+		expect(requests()?.[1].params.labels).toEqual({
+			"herdr.space": "s1",
+			"herdr.tab": expect.stringMatching(/^pi-[0-9a-f]{10}$/),
+		});
+		expect(report.text).toContain("Herdr's window shows it in a new tab of this Pi's space.");
+	});
+
+	it("gives each new tab an id of its own", async () => {
+		const operations = await over({ overrides: IN_A_TAB });
+
+		await operations.run({ argv: ["pi"], place: "tab" });
+		await operations.run({ argv: ["pi"], place: "tab" });
+
+		const runs = requests()?.filter(({ method }) => method === "terminal.run") ?? [];
+		const tabs = runs.map(({ params }) => (params.labels as Record<string, string>)["herdr.tab"]);
+		expect(new Set(tabs).size).toBe(2);
+	});
+
+	it("refuses to place it when no terminal up the chain is in a window tab, starting nothing", async () => {
+		const operations = await over({
+			overrides: { "terminal.get": (params) => (params.terminal === "t3" ? shell : review) },
+		});
+
+		await expect(operations.run({ argv: ["pi"], place: "tab" })).rejects.toThrow(/in no tab of Herdr's window/);
+		expect(requests()?.map((request) => request.method)).toEqual(["terminal.get"]);
+	});
+
+	it("refuses to place it outside a Herdr Core terminal", async () => {
+		const operations = await over({ caller: null });
+
+		await expect(operations.run({ argv: ["pi"], place: "split" })).rejects.toThrow(/no tab to place it in/);
+		expect(requests()).toEqual([]);
+	});
+
+	it("refuses a child told not to outlive it, and labels that compete with place, starting nothing", async () => {
+		const operations = await over({ overrides: IN_A_TAB });
+
+		await expect(operations.run({ argv: ["pi"], place: "tab", outliveParent: false })).rejects.toThrow(
+			/does not go with place/,
+		);
+		await expect(operations.run({ argv: ["pi"], place: "split", labels: WINDOW_LABELS })).rejects.toThrow(/not both/);
 		expect(requests()).toEqual([]);
 	});
 

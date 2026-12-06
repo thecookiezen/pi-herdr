@@ -3,5 +3,6 @@
 ## 0.1.0 - unreleased
 
 - Typed tools over Herdr Core: `herdr_list`, `herdr_get`, `herdr_read`, `herdr_run`, `herdr_send`, `herdr_wait` and `herdr_kill`, and the raw `herdr` tool for any other method.
+- `herdr_run` puts what it starts on screen with `place`, through the core's adoption labels: `split`, a pane beside this Pi in its tab, or `tab`, a new tab of its space. A placed program outlives the Pi that started it and starts in its folder.
 - `/herdr` shows the endpoint, the terminal Pi runs in, and the core; `/herdr methods` lists every method the core answers.
 - The system prompt names the terminal Pi runs in, when Pi runs inside a Herdr Core terminal.

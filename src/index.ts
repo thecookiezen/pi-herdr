@@ -40,6 +40,9 @@ function productionDependencies(): ExtensionDependencies {
 	};
 }
 
+/** What went wrong, for the UI: this extension's errors already say what to do about it. */
+const failure = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
 const ADDRESS = Type.String({ description: "The terminal: its address such as t7, its name, or machine/t7." });
 const SECONDS = (description: string) => Type.Number({ description });
 const ListParams = Type.Object({
@@ -74,6 +77,12 @@ const RunParams = Type.Object({
 	),
 	removeAfterExit: Type.Optional(
 		Type.Boolean({ description: "Remove it once it has exited and this Pi has its exit code." }),
+	),
+	place: Type.Optional(
+		Type.Union([Type.Literal("split"), Type.Literal("tab")], {
+			description:
+				"Have Herdr's window show it: split, a pane beside this Pi in its tab; tab, a new tab of this Pi's space. It then outlives this Pi. Needs this Pi to run in a tab of Herdr's window.",
+		}),
 	),
 	wait: Type.Optional(
 		Type.Boolean({ description: "Wait until it is not working and return how that ended, with its output." }),
@@ -140,15 +149,13 @@ const answer = (report: Report) => ({
 	details: report.result,
 });
 
-/** What went wrong, for the UI: this extension's errors already say what to do about it. */
-const failure = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-
 /** What the model is told about its place in Herdr Core, when it runs inside a terminal. */
 function situated(caller: Address): string {
 	return [
 		`This Pi runs inside Herdr Core, as terminal ${caller}.`,
 		"Start, talk to and wait for other programs and agents with the herdr_run, herdr_send, herdr_wait, herdr_read and herdr_list tools:",
 		"they reach Herdr Core from the host, where the shell may be sandboxed and lack the hc command.",
+		"To open another Pi on screen, herdr_run with argv pi and place split, beside this one in its tab; with place tab, in a new tab.",
 	].join(" ");
 }
 
@@ -199,11 +206,12 @@ function runTool(operations: Operations): ToolDefinition {
 		name: "herdr_run",
 		label: "Herdr: start a terminal",
 		description:
-			"Start a program, an agent or a template in a new Herdr terminal that outlives this call, and return its address. It becomes a child of this Pi's terminal. With `wait`, return once it is not working, with its exit and output; without, come back at once and use herdr_wait and herdr_read.",
+			"Start a program, an agent or a template in a new Herdr terminal that outlives this call, and return its address. It becomes a child of this Pi's terminal. With `place`, Herdr's window shows it: beside this Pi in its tab (`split`) or in a new tab (`tab`). With `wait`, return once it is not working, with its exit and output; without, come back at once and use herdr_wait and herdr_read.",
 		promptSnippet: "Start a program, agent or template in a new Herdr terminal (herdr_run).",
 		promptGuidelines: [
 			"Start agents in the background (leave `wait` unset), give each a name and an exact scope, and put the task in the run: a send to a booting agent can be dropped.",
 			"Run anything slow in a Herdr terminal and wait with `herdr_wait`, so you stay reachable, and clean up what you started: `herdr_kill`, with `remove` once you have the result.",
+			"For a Pi the person will use at the same time, pass place: split beside this Pi, or tab for a new tab. A child that works for this Pi needs no place: it shows under this Pi.",
 		],
 		parameters: RunParams,
 		async execute(_id, params: Static<typeof RunParams>, signal) {
@@ -224,6 +232,7 @@ function runSpec(params: Static<typeof RunParams>): RunSpec {
 		outliveParent: params.outliveParent,
 		noNotify: params.noNotify,
 		removeAfterExit: params.removeAfterExit,
+		place: params.place,
 		wait: params.wait,
 		timeout: params.timeout,
 	};

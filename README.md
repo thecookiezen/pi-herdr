@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/thecookiezen/pi-herdr/actions/workflows/ci.yml/badge.svg)](https://github.com/thecookiezen/pi-herdr/actions/workflows/ci.yml)
 
-A standalone [Pi](https://github.com/earendil-works/pi) extension through which the agent operates [Herdr Core](https://github.com/herdrdev/herdr-core): it starts programs and other agents in terminals that stay alive, sends them work, waits for them, and reads what they wrote. It talks to the core over its local socket, from the Pi process, with typed tools for the common flow and one raw tool for the rest of the API.
+A standalone [Pi](https://github.com/earendil-works/pi) extension through which the agent operates [Herdr Core](https://github.com/herdrdev/herdr-core): it starts programs and other agents in terminals that stay alive, sends them work, waits for them, and reads what they wrote. It talks to the core over its local socket, from the Pi process, with typed tools for the common flow and one raw tool for the rest of the API. When Pi runs in a tab of the Herdr app, it also opens what it starts beside itself, or in a new tab.
 
 It covers the Herdr desktop app as well as the bare core: the window arranges terminals, the core runs them.
 
@@ -49,7 +49,7 @@ Run `/herdr` to see the endpoint in use, the terminal Pi runs in, the core's ver
 | `herdr_list` | Lists the live terminals, or every one with `all` | `terminal.list` |
 | `herdr_get` | Shows one terminal in detail; without an argument, the one Pi runs in | `terminal.get` |
 | `herdr_read` | Reads a terminal's screen, and `lines` lines of history above it | `terminal.read` |
-| `herdr_run` | Starts a program, an agent, or a template in a new terminal; returns at once unless `wait` is set | `terminal.run` |
+| `herdr_run` | Starts a program, an agent, or a template in a new terminal; returns at once unless `wait` is set; with `place`, the Herdr app shows it beside this Pi or in a new tab | `terminal.run` |
 | `herdr_send` | Pastes text into a terminal and presses Enter; with `wait`, returns once that turn ended | `terminal.send` |
 | `herdr_wait` | Waits until a terminal is no longer working, or for news from Pi's children (`children: any` or `all`) | `terminal.wait` |
 | `herdr_kill` | Ends a terminal's program; with `remove`, removes the finished terminal's record | `terminal.kill`, `terminal.rm` |
@@ -59,6 +59,15 @@ Run `/herdr` to see the endpoint in use, the terminal Pi runs in, the core's ver
 - A wait needs a target: one terminal, or children. A program that reports no status is working until it exits.
 - `herdr_kill` never guesses: it is always given the terminal to end, as ending Pi's own would end Pi.
 - The tools are registered whether or not a core is reachable. When none answers, they fail with the endpoint they tried and what to check.
+
+## Putting a new Pi on the screen
+
+Herdr's core runs terminals and draws nothing: a terminal started with `herdr_run` is a child of this Pi, listed under it in the Herdr app's agents list, with no pane of its own. To have the app show it, pass `place`:
+
+- `place: "split"`: a pane beside this Pi, in its tab.
+- `place: "tab"`: a new tab in this Pi's space.
+
+Placement goes through the core alone, with the labels the app gives its own terminals, `herdr.space` and `herdr.tab`, copied from this Pi's tab (or the one up its chain of parents): the app adopts a terminal that carries them, whenever it next sees it, so the app need not be open at the time. A placed program outlives the Pi that started it and starts in its folder. This needs Pi to run in a tab of the app, or as a child of a tab's terminal; anywhere else, `place` is refused and says why.
 
 ## How it finds the core
 
@@ -75,7 +84,7 @@ Every call opens a connection of its own, writes one JSON-RPC line and reads one
 ## What the model is told
 
 - When Pi runs inside a Herdr Core terminal, one line of the system prompt says which terminal that is and names the tools.
-- `herdr_run` and `herdr_wait` carry the guidelines that matter most: start agents in the background with a name, an exact scope and the task in the run; wait with `herdr_wait`, never by sleeping or polling, one wait per call; clean up what was started.
+- `herdr_run` and `herdr_wait` carry the guidelines that matter most: start agents in the background with a name, an exact scope and the task in the run; wait with `herdr_wait`, never by sleeping or polling, one wait per call; clean up what was started; a Pi for the person to use at the same time gets a `place`, a child working for it does not.
 - Answers say what a program reported about itself, or that it never did. A read that may be missing something says so first. A send that started nothing says to read before resending, and a template's first message that was not sent says so too.
 
 ## Security boundaries
@@ -112,7 +121,7 @@ pi-herdr/
 ├── test/
 │   ├── endpoint.test.ts     # Endpoint and caller discovery from supplied environments
 │   ├── core.test.ts         # The client against real sockets: framing, refusals, failures, aborts
-│   ├── operations.test.ts   # Each operation's call and rendering over a scripted core
+│   ├── operations.test.ts   # Each operation's call and rendering over a scripted core, placement included
 │   ├── tools.test.ts        # Pi wiring: the tools, the raw tool, /herdr, and the system prompt
 │   ├── core-fixture.ts      # The scripted core on a real socket, shared by the suites
 │   ├── sample.ts            # Terminal records as Herdr Core sends them, and the script that answers them

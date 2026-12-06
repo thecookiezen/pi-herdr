@@ -79,3 +79,15 @@ _Avoid_: error (an Unreachable core is an error that is not a Refusal), exceptio
 **Unreachable**:
 A Core that gave no usable answer at its Endpoint: nothing listens there, the connection closed before a reply, or the reply was not understood.
 _Avoid_: offline, down, timeout
+
+**Window**:
+Herdr's desktop app, whose command is `herdr-app`: the spaces, tabs and panes in which a person sees the Core's Terminals. It adopts a Terminal by its labels, and owns what labels cannot say: a split's side, a Tab's name.
+_Avoid_: app, herdr-app (that is its command), GUI, Herdr (that is the whole product, and the older multiplexer)
+
+**Tab**:
+A piece of work in a space of the Window: one or more Panes. A Terminal started with `place: tab` gets one of its own; with `place: split`, a Pane of the Caller's Tab.
+_Avoid_: using it for a Terminal, which is the Core's and may have no Tab at all
+
+**Pane**:
+A Terminal's place in a Tab. A split adds one beside another, to the right or below; a Terminal without one is still a Child, shown under its parent.
+_Avoid_: view, frame, window, split (a split is how a Pane is added)

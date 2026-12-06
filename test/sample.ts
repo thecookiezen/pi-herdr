@@ -12,6 +12,9 @@ const HOUR = 60 * MINUTE;
 
 export const CALLER = "t3";
 
+/** The labels Herdr's window gives the terminals of its tabs: the caller's tab here is space s1, tab b1. */
+export const WINDOW_LABELS = { "herdr.space": "s1", "herdr.tab": "b1" };
+
 /** The terminal Pi runs in: a login shell that reports no status. */
 export const shell: Terminal = {
 	address: "t3",

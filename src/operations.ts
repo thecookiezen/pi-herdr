@@ -1,10 +1,11 @@
 /**
  * The operations behind the tools: what an agent does with Herdr Core, each as one call with the Caller attached and
- * its answer rendered for the model. The tools call these and nothing below them; the raw tool shares only the Core.
- * The rendering lives here because what the model should read of a terminal is a decision about Herdr Core's records,
- * not about Pi.
+ * its answer rendered for the model (a placed run first finds the Caller's tab). The tools call these and nothing
+ * below them; the raw tool shares only the Core. The rendering lives here because what the model should read of a
+ * terminal is a decision about Herdr Core's records, not about Pi.
  */
-import type { Core } from "./core.ts";
+import { randomBytes } from "node:crypto";
+import { type Core, CoreError } from "./core.ts";
 import type {
 	Address,
 	FirstMessage,
@@ -29,6 +30,9 @@ export type OperationsOptions = {
 	now?: () => number;
 };
 
+/** Where Herdr's window shows a started program: a pane beside the caller in its tab, or a new tab of its space. */
+export type Place = "split" | "tab";
+
 /** A program to start in a new terminal. Give either `argv` or a shell `line`; a template is named by `argv[0]`, its task following. */
 export type RunSpec = {
 	argv?: string[];
@@ -47,6 +51,8 @@ export type RunSpec = {
 	noNotify?: boolean;
 	/** Remove it once it has exited and the caller has its exit code. */
 	removeAfterExit?: boolean;
+	/** Have Herdr's window show it: `split`, a pane beside this Pi in its tab; `tab`, a new tab of this Pi's space. It then outlives this Pi. */
+	place?: Place;
 	/** Wait until it is not working, and return how that ended; by default the call returns once it runs. */
 	wait?: boolean;
 	/** Seconds before that wait checks in; Herdr Core's default is 180. */
@@ -81,7 +87,7 @@ export type Operations = {
 	get(terminal?: Address, signal?: AbortSignal): Promise<Report>;
 	/** A terminal's screen, and `lines` lines of history above it. */
 	read(terminal?: Address, lines?: number, signal?: AbortSignal): Promise<Report>;
-	/** A program started in a new terminal, a child of the caller's. */
+	/** A program started in a new terminal, a child of the caller's; with `place`, shown by Herdr's window beside the caller or in a new tab. */
 	run(spec: RunSpec, signal?: AbortSignal): Promise<Report>;
 	/** Text pasted into a terminal and submitted, as a person would type it. */
 	send(terminal: Address, text: string, options?: SendOptions, signal?: AbortSignal): Promise<Report>;
@@ -292,16 +298,58 @@ function machineLine(machines: MachineView[]): string | undefined {
 	return `Machines: ${machines.map((machine) => `${machine.name} (${machine.why ?? machine.state})`).join(" · ")}`;
 }
 
-function runParams(spec: RunSpec, caller: Address | undefined): RunParams {
+/** The labels Herdr's window marks its own terminals with, and adopts a started terminal by: its space, and the tab it shows in. */
+const SPACE = "herdr.space";
+const TAB = "herdr.tab";
+/** How far up a chain of parents to look for a terminal the window shows: Pi started with `hc run --bg pi` is a child of the tab's own terminal, shown under it. */
+const ADOPTION_HOPS = 5;
+
+/** An id for a tab this extension names in a label, that the window has not seen: it then makes the tab, called by its number. */
+function freshTabId(): string {
+	return `pi-${randomBytes(5).toString("hex")}`;
+}
+
+/** How a started program reaches the screen, decided before it starts and told to the model after. */
+type Placement = {
+	/** The labels the window adopts the terminal by. */
+	labels: Record<string, string>;
+	/** Whether they name a tab of its own, which the window then makes, or the caller's tab, which it joins as a split. */
+	newTab: boolean;
+	/** The folder this Pi runs in, which the program starts in unless told otherwise. */
+	cwd: string;
+};
+
+/** The labels of a terminal the window shows, when it has both of them. */
+function shownIn(terminal: Terminal | undefined): Record<string, string> | undefined {
+	const space = terminal?.labels?.[SPACE];
+	const tab = terminal?.labels?.[TAB];
+	return space && tab ? { [SPACE]: space, [TAB]: tab } : undefined;
+}
+
+/** A terminal's folder now: where its program is, else where it started. */
+function folderOf(terminal: Terminal): string {
+	return terminal.foreground?.cwd ?? terminal.cwd;
+}
+
+/** What to say of a placement: what the window is asked to do with the labels. */
+function placed(placement: Placement): string {
+	return placement.newTab
+		? "Herdr's window shows it in a new tab of this Pi's space."
+		: "Herdr's window shows it beside this Pi, in the same tab.";
+}
+
+/** What `terminal.run` is given: the spec as the model gave it, placed as asked, with the caller attached. */
+function runParams(spec: RunSpec, caller: Address | undefined, placement: Placement | undefined): RunParams {
+	const labels = { ...spec.labels, ...placement?.labels };
 	return sent({
 		argv: spec.argv?.length ? spec.argv : undefined,
 		line: spec.line,
 		name: spec.name,
-		cwd: spec.cwd,
+		cwd: spec.cwd ?? placement?.cwd,
 		on: spec.on,
-		labels: spec.labels,
+		labels: Object.keys(labels).length > 0 ? labels : undefined,
 		keep: spec.keep,
-		outlive_parent: spec.outliveParent,
+		outlive_parent: placement ? true : spec.outliveParent,
 		no_notify: spec.noNotify,
 		rm: spec.removeAfterExit,
 		wait: spec.wait,
@@ -310,9 +358,10 @@ function runParams(spec: RunSpec, caller: Address | undefined): RunParams {
 	});
 }
 
-function runReport(result: RunResult, spec: RunSpec, now: number): string {
+function runReport(result: RunResult, spec: RunSpec, now: number, shown?: string): string {
 	const lines = [
 		`Started ${summary(result, now)}`,
+		shown,
 		result.first_message ? firstMessage(result.first_message, result.address) : undefined,
 		result.wait ? outcome(result.wait, { timeout: spec.timeout }) : undefined,
 		result.output ? `Output:\n${result.output}` : undefined,
@@ -353,6 +402,60 @@ export function createOperations(options: OperationsOptions): Operations {
 		return "removed";
 	};
 
+	/** The caller's terminal, and the tab of Herdr's window it is in: its own, or the one up its chain of parents that the window shows. */
+	const placeable = async (
+		signal: AbortSignal | undefined,
+	): Promise<{ own: Terminal; beside?: { labels: Record<string, string> } }> => {
+		if (!caller) {
+			throw new Error("This Pi runs in no Herdr Core terminal, so Herdr's window has no tab to place it in.");
+		}
+		const record = async (address: Address): Promise<Terminal | undefined> => {
+			try {
+				return await core.call("terminal.get", sent({ terminal: address, caller }), signal);
+			} catch (error) {
+				if (error instanceof CoreError && error.kind === "not_found") return undefined;
+				throw error;
+			}
+		};
+		const own = await record(caller);
+		if (!own) {
+			throw new Error(`Herdr Core has no record of this Pi's terminal ${caller}, so there is no tab to place it in.`);
+		}
+		let current: Terminal | undefined = own;
+		for (let hops = 0; current && !shownIn(current) && hops < ADOPTION_HOPS; hops++) {
+			current = current.parent ? await record(current.parent) : undefined;
+		}
+		const labels = current ? shownIn(current) : undefined;
+		return { own, beside: labels ? { labels } : undefined };
+	};
+
+	/** How the program reaches the screen as asked, decided before anything starts: what it needs is in hand by the time it answers. */
+	const placementOf = async (spec: RunSpec, signal: AbortSignal | undefined): Promise<Placement | undefined> => {
+		if (!spec.place) return undefined;
+		if (spec.outliveParent === false) {
+			throw new Error(
+				"A placed program is on screen for the person to use, not a child working for this Pi: it outlives this Pi, so outliveParent false does not go with place.",
+			);
+		}
+		if (spec.labels?.[SPACE] || spec.labels?.[TAB]) {
+			throw new Error(
+				"place chooses the herdr.space and herdr.tab labels for Herdr's window: pass place, or those labels, not both.",
+			);
+		}
+		const { own, beside } = await placeable(signal);
+		if (!beside) {
+			throw new Error(
+				"This Pi's terminal is in no tab of Herdr's window, so there is none to place it in: start Pi in a tab of the window, or leave place unset: it stays a child of this Pi, shown under it.",
+			);
+		}
+		const newTab = spec.place === "tab";
+		return {
+			labels: { ...beside.labels, [TAB]: newTab ? freshTabId() : beside.labels[TAB] },
+			newTab,
+			cwd: folderOf(own),
+		};
+	};
+
 	return {
 		async list(options = {}, signal) {
 			const all = options.all === true;
@@ -381,8 +484,10 @@ export function createOperations(options: OperationsOptions): Operations {
 			if (spec.argv?.length && spec.line) {
 				throw new Error("Start a program with either argv or a shell line, not both.");
 			}
-			const result = await core.call("terminal.run", runParams(spec, caller), signal);
-			return { text: runReport(result, spec, now()), result };
+			const placement = await placementOf(spec, signal);
+			const result = await core.call("terminal.run", runParams(spec, caller, placement), signal);
+			const shown = placement ? placed(placement) : undefined;
+			return { text: runReport(result, spec, now(), shown), result };
 		},
 
 		async send(terminal, text, options = {}, signal) {

@@ -18,7 +18,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { AbortedError, createCore } from "../src/core.ts";
 import { createExtension } from "../src/index.ts";
 import { lines, listen, refusal, type Script, type ScriptedCore, startCore } from "./core-fixture.ts";
-import { CALLER, script } from "./sample.ts";
+import { CALLER, review, script, shell, WINDOW_LABELS } from "./sample.ts";
 
 describe("Herdr tools and Pi wiring", () => {
 	let scripted: ScriptedCore;
@@ -145,6 +145,32 @@ describe("Herdr tools and Pi wiring", () => {
 		]);
 	});
 
+	it("places a run beside this Pi in its tab through the window's labels, when asked", async () => {
+		load(
+			await core({
+				"terminal.get": (params) => (params.terminal === "t3" ? { ...shell, labels: WINDOW_LABELS } : review),
+			}),
+		);
+
+		const result = await execute("herdr_run", { argv: ["pi"], name: "peer", place: "split" });
+
+		expect(requests()).toEqual([
+			{ method: "terminal.get", params: { terminal: "t3", caller: "t3" } },
+			{
+				method: "terminal.run",
+				params: {
+					argv: ["pi"],
+					name: "peer",
+					cwd: "/home/me",
+					labels: WINDOW_LABELS,
+					outlive_parent: true,
+					caller: "t3",
+				},
+			},
+		]);
+		expect(text(result)).toContain("Herdr's window shows it beside this Pi, in the same tab.");
+	});
+
 	it("returns to the model what the operations rendered", async () => {
 		load(await core());
 
@@ -236,7 +262,7 @@ describe("Herdr tools and Pi wiring", () => {
 		);
 
 		expect(result?.systemPrompt).toBe(
-			"You are Pi.\n\nThis Pi runs inside Herdr Core, as terminal t3. Start, talk to and wait for other programs and agents with the herdr_run, herdr_send, herdr_wait, herdr_read and herdr_list tools: they reach Herdr Core from the host, where the shell may be sandboxed and lack the hc command.",
+			"You are Pi.\n\nThis Pi runs inside Herdr Core, as terminal t3. Start, talk to and wait for other programs and agents with the herdr_run, herdr_send, herdr_wait, herdr_read and herdr_list tools: they reach Herdr Core from the host, where the shell may be sandboxed and lack the hc command. To open another Pi on screen, herdr_run with argv pi and place split, beside this one in its tab; with place tab, in a new tab.",
 		);
 	});
 
