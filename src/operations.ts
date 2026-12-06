@@ -93,7 +93,7 @@ export type Operations = {
 	send(terminal: Address, text: string, options?: SendOptions, signal?: AbortSignal): Promise<Report>;
 	/** Until a terminal is no longer working, or until news comes from the caller's children. */
 	wait(target: WaitTarget, options?: WaitOptions, signal?: AbortSignal): Promise<Report>;
-	/** A terminal's program ended; the terminal removed too when asked and finished. */
+	/** A terminal's program ended; the terminal removed too when asked and finished. The caller's own is refused, whichever way it is named. */
 	kill(terminal: Address, options?: { remove?: boolean }, signal?: AbortSignal): Promise<Report>;
 };
 
@@ -155,18 +155,23 @@ function standing(terminal: Terminal): string | undefined {
 	return terminal.state === "live" ? "no status" : undefined;
 }
 
-function summary(terminal: Terminal, now: number): string {
+function described(terminal: Terminal): Array<string | undefined> {
 	return [
-		titled(terminal),
-		life(terminal, now),
-		standing(terminal),
 		terminal.template ? `template ${terminal.template}` : undefined,
 		command(terminal.argv),
 		terminal.cwd,
 		terminal.parent ? `child of ${terminal.parent}` : undefined,
-	]
+	];
+}
+
+function summary(terminal: Terminal, now: number): string {
+	return [titled(terminal), life(terminal, now), standing(terminal), ...described(terminal)]
 		.filter(present)
 		.join(" · ");
+}
+
+function started(terminal: Terminal): string {
+	return [titled(terminal), ...described(terminal)].filter(present).join(" · ");
 }
 
 function folder(terminal: Terminal): string {
@@ -246,7 +251,14 @@ function childrenOutcome(wait: WaitResult, context: WaitContext): string {
 }
 
 function childrenHead(wait: WaitResult, mode: "any" | "all" | undefined): string {
-	if (!wait.ended) return `The children of ${wait.terminal} are still working: wait again in a new call`;
+	if (!wait.ended) {
+		const subject =
+			mode === "all"
+				? `The children of ${wait.terminal} are still working`
+				: `No news yet from the children of ${wait.terminal}`;
+		const checkIn = wait.reason === "timeout" ? "the wait timed out, a check-in and not a failure; " : "";
+		return `${subject}: ${checkIn}wait again in a new call`;
+	}
 	return mode === "all"
 		? `None of the children of ${wait.terminal} is working`
 		: `News from the children of ${wait.terminal}`;
@@ -278,8 +290,10 @@ const OUTCOMES = new Map<WaitReason, Outcome>([
 
 function outcome(wait: WaitResult, context: WaitContext): string {
 	const render =
-		OUTCOMES.get(wait.reason) ??
-		((other) => `${other.terminal} · ${other.reason}${other.status ? ` (${other.status})` : ""}`);
+		context.children && (wait.reason === "children" || wait.reason === "timeout")
+			? childrenOutcome
+			: (OUTCOMES.get(wait.reason) ??
+				((other) => `${other.terminal} · ${other.reason}${other.status ? ` (${other.status})` : ""}`));
 	return render(wait, context);
 }
 
@@ -360,7 +374,7 @@ function runParams(spec: RunSpec, caller: Address | undefined, placement: Placem
 
 function runReport(result: RunResult, spec: RunSpec, now: number, shown?: string): string {
 	const lines = [
-		`Started ${summary(result, now)}`,
+		`Started ${result.wait ? started(result) : summary(result, now)}`,
 		shown,
 		result.first_message ? firstMessage(result.first_message, result.address) : undefined,
 		result.wait ? outcome(result.wait, { timeout: spec.timeout }) : undefined,
@@ -402,6 +416,20 @@ export function createOperations(options: OperationsOptions): Operations {
 		return "removed";
 	};
 
+	/** The terminal an address names, as `by` asks for it; undefined when the core keeps no record of it. */
+	const record = async (
+		address: Address,
+		by: Address | undefined,
+		signal: AbortSignal | undefined,
+	): Promise<Terminal | undefined> => {
+		try {
+			return await core.call("terminal.get", sent({ terminal: address, caller: by }), signal);
+		} catch (error) {
+			if (error instanceof CoreError && error.kind === "not_found") return undefined;
+			throw error;
+		}
+	};
+
 	/** The caller's terminal, and the tab of Herdr's window it is in: its own, or the one up its chain of parents that the window shows. */
 	const placeable = async (
 		signal: AbortSignal | undefined,
@@ -409,21 +437,13 @@ export function createOperations(options: OperationsOptions): Operations {
 		if (!caller) {
 			throw new Error("This Pi runs in no Herdr Core terminal, so Herdr's window has no tab to place it in.");
 		}
-		const record = async (address: Address): Promise<Terminal | undefined> => {
-			try {
-				return await core.call("terminal.get", sent({ terminal: address, caller }), signal);
-			} catch (error) {
-				if (error instanceof CoreError && error.kind === "not_found") return undefined;
-				throw error;
-			}
-		};
-		const own = await record(caller);
+		const own = await record(caller, caller, signal);
 		if (!own) {
 			throw new Error(`Herdr Core has no record of this Pi's terminal ${caller}, so there is no tab to place it in.`);
 		}
 		let current: Terminal | undefined = own;
 		for (let hops = 0; current && !shownIn(current) && hops < ADOPTION_HOPS; hops++) {
-			current = current.parent ? await record(current.parent) : undefined;
+			current = current.parent ? await record(current.parent, caller, signal) : undefined;
 		}
 		const labels = current ? shownIn(current) : undefined;
 		return { own, beside: labels ? { labels } : undefined };
@@ -515,6 +535,13 @@ export function createOperations(options: OperationsOptions): Operations {
 		},
 
 		async kill(terminal, options = {}, signal) {
+			// Never the terminal Pi runs in, whichever way it is named: ending it would end this Pi. Asked for as no one, so the core counts no news as seen.
+			if (caller) {
+				const named = await record(terminal, undefined, signal);
+				if (named?.address === caller) {
+					throw new Error(`${terminal} is the terminal this Pi runs in: ending it would end this Pi.`);
+				}
+			}
 			const result = await core.call("terminal.kill", sent({ terminal, caller }), signal);
 			const removal = options.remove ? ` · ${await remove(result, signal)}` : "";
 			return { text: `${summary(result, now())}${removal}`, result };

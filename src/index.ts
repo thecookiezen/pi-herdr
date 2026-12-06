@@ -243,8 +243,11 @@ function sendTool(operations: Operations): ToolDefinition {
 		name: "herdr_send",
 		label: "Herdr: send text",
 		description:
-			"Paste `text` into a terminal and press Enter, as a person would type it, and report the turn it started. With `wait`, return once that turn ended. Refused while the program is blocked, as a person is needed then, unless `force`.",
+			"Paste `text` into a terminal and press Enter, as a person would type it, and report the turn it started. With `wait`, return once that turn ended: an agent's turn, as a program that reports no status is working until it exits, so on one the wait ends at its exit or at `timeout`. Refused while the program is blocked, as a person is needed then, unless `force`.",
 		promptSnippet: "Type text into a Herdr terminal and submit it (herdr_send).",
+		promptGuidelines: [
+			"Wait after a send for an agent's turn only: a program that reports no status has none and works until it exits, so `wait` on one holds until it exits or `timeout` checks in (Herdr Core's default is 180 s). Read such a program's screen, or wait with `herdr_wait` and `output`.",
+		],
 		parameters: SendParams,
 		async execute(_id, params: Static<typeof SendParams>, signal) {
 			const options: SendOptions = {
@@ -281,11 +284,11 @@ function killTool(operations: Operations): ToolDefinition {
 		name: "herdr_kill",
 		label: "Herdr: end a terminal",
 		description:
-			"End a terminal's program, by hangup and then escalation, and report how it ended. With `remove`, remove its record once it has finished. Only terminals this Pi started are yours to end.",
+			"End a terminal's program, by hangup and then escalation, and report how it ended. With `remove`, remove its record once it has finished. The terminal this Pi itself runs in is refused, by address or by name, as ending it would end this Pi; only terminals this Pi started are yours to end.",
 		promptSnippet: "End a Herdr terminal's program (herdr_kill).",
 		parameters: KillParams,
 		async execute(_id, params: Static<typeof KillParams>, signal) {
-			// Never the caller's own by default: ending it would end this Pi, and a terminal is only its starter's to end.
+			// Without a terminal there is nothing to end: this tool never guesses. The operation refuses the one Pi runs in when it is named.
 			if (!params.terminal) {
 				throw new Error(
 					"Name the terminal to end: this tool never guesses, as the one Pi runs in is not yours to end.",

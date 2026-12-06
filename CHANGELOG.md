@@ -6,3 +6,4 @@
 - `herdr_run` puts what it starts on screen with `place`, through the core's adoption labels: `split`, a pane beside this Pi in its tab, or `tab`, a new tab of its space. A placed program outlives the Pi that started it and starts in its folder.
 - `/herdr` shows the endpoint, the terminal Pi runs in, and the core; `/herdr methods` lists every method the core answers.
 - The system prompt names the terminal Pi runs in, when Pi runs inside a Herdr Core terminal.
+- `herdr_kill` refuses the terminal Pi runs in, by address or by name: ending it would end Pi. A run that was waited on is not called `live` once it has ended, and a wait on children that checks in names each child.

@@ -134,15 +134,32 @@ describe("Herdr tools and Pi wiring", () => {
 		expect(requests()).toEqual([{ method, params: expected }]);
 	});
 
-	it("ends a terminal and removes it when asked, as two calls", async () => {
+	it("ends a terminal and removes it when asked, having looked up which terminal that is", async () => {
 		load(await core());
 
 		await execute("herdr_kill", { terminal: "t9", remove: true });
 
 		expect(requests()).toEqual([
+			{ method: "terminal.get", params: { terminal: "t9" } },
 			{ method: "terminal.kill", params: { terminal: "t9", caller: "t3" } },
 			{ method: "terminal.rm", params: { terminal: "t9", caller: "t3" } },
 		]);
+	});
+
+	it("refuses to end the terminal Pi runs in, sending nothing but the lookup", async () => {
+		load(await core());
+
+		await expect(execute("herdr_kill", { terminal: "t3" })).rejects.toThrow(
+			"t3 is the terminal this Pi runs in: ending it would end this Pi.",
+		);
+
+		expect(requests()).toEqual([{ method: "terminal.get", params: { terminal: "t3" } }]);
+	});
+
+	it("tells the model that a send's wait is for an agent's turn", async () => {
+		load(await core());
+
+		expect(tool("herdr_send").promptGuidelines?.join(" ")).toMatch(/a program that reports no status has none/);
 	});
 
 	it("places a run beside this Pi in its tab through the window's labels, when asked", async () => {

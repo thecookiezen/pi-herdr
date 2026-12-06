@@ -52,12 +52,12 @@ Run `/herdr` to see the endpoint in use, the terminal Pi runs in, the core's ver
 | `herdr_run` | Starts a program, an agent, or a template in a new terminal; returns at once unless `wait` is set; with `place`, the Herdr app shows it beside this Pi or in a new tab | `terminal.run` |
 | `herdr_send` | Pastes text into a terminal and presses Enter; with `wait`, returns once that turn ended | `terminal.send` |
 | `herdr_wait` | Waits until a terminal is no longer working, or for news from Pi's children (`children: any` or `all`) | `terminal.wait` |
-| `herdr_kill` | Ends a terminal's program; with `remove`, removes the finished terminal's record | `terminal.kill`, `terminal.rm` |
+| `herdr_kill` | Ends a terminal's program, never the one Pi runs in; with `remove`, removes the finished terminal's record | `terminal.kill`, `terminal.rm` |
 | `herdr` | Calls any other method with `method` and `params`, and returns the raw result as JSON | any |
 
 - Every call carries the address of the terminal Pi runs in, so terminals the agent starts are children of it, end with it unless started with `outliveParent`, and report back to it.
 - A wait needs a target: one terminal, or children. A program that reports no status is working until it exits.
-- `herdr_kill` never guesses: it is always given the terminal to end, as ending Pi's own would end Pi.
+- `herdr_kill` never guesses: it is always given the terminal to end, and refuses the one Pi runs in, by address or by name, as ending it would end Pi.
 - The tools are registered whether or not a core is reachable. When none answers, they fail with the endpoint they tried and what to check.
 
 ## Putting a new Pi on the screen
@@ -84,7 +84,7 @@ Every call opens a connection of its own, writes one JSON-RPC line and reads one
 ## What the model is told
 
 - When Pi runs inside a Herdr Core terminal, one line of the system prompt says which terminal that is and names the tools.
-- `herdr_run` and `herdr_wait` carry the guidelines that matter most: start agents in the background with a name, an exact scope and the task in the run; wait with `herdr_wait`, never by sleeping or polling, one wait per call; clean up what was started; a Pi for the person to use at the same time gets a `place`, a child working for it does not.
+- `herdr_run`, `herdr_send` and `herdr_wait` carry the guidelines that matter most: start agents in the background with a name, an exact scope and the task in the run; wait with `herdr_wait`, never by sleeping or polling, one wait per call; a send's `wait` is for an agent's turn, which a program without status never has; clean up what was started; a Pi for the person to use at the same time gets a `place`, a child working for it does not.
 - Answers say what a program reported about itself, or that it never did. A read that may be missing something says so first. A send that started nothing says to read before resending, and a template's first message that was not sent says so too.
 
 ## Security boundaries

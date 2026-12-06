@@ -162,11 +162,15 @@ describe("the operations", () => {
 	});
 
 	it("waits for a program it started when asked, returning how that ended and what it printed", async () => {
+		// As Herdr Core answers it: the record taken at the start, still `live`, beside the wait's own account of the end.
 		const operations = await over({
 			overrides: {
 				"terminal.run": {
 					...build,
-					finished_ms: NOW,
+					state: "live",
+					reason: null,
+					exit_code: null,
+					finished_ms: null,
 					wait: { terminal: "t9", ended: true, reason: "exit", turn: 0, exit_code: 0 },
 					output: "Compiling\nDone",
 				},
@@ -183,11 +187,29 @@ describe("the operations", () => {
 		]);
 		expect(report.text).toBe(
 			[
-				'Started t9 "build" · finished: exited (code 0), 0s ago · cargo build --release · /home/me/repo · child of t3',
+				'Started t9 "build" · cargo build --release · /home/me/repo · child of t3',
 				"t9 · ended (code 0), turn 0",
 				"Output:",
 				"Compiling",
 				"Done",
+			].join("\n"),
+		);
+	});
+
+	it("leaves where a waited run stands to the wait's line, for an agent too", async () => {
+		const operations = await over({
+			overrides: {
+				"terminal.run": { ...review, wait: { terminal: "t7", ended: true, reason: "status", status: "done", turn: 4 } },
+			},
+		});
+
+		const report = await operations.run({ argv: ["claude"], name: "review", wait: true });
+
+		expect(report.text).toBe(
+			[
+				'Started t7 "review" · template reviewer · claude "Review only src/x.rs. Read-only; no subagents." · /home/me/repo · child of t3',
+				"First message: sent",
+				"t7 · done (turn 4)",
 			].join("\n"),
 		);
 	});
@@ -429,6 +451,44 @@ describe("the operations", () => {
 		);
 	});
 
+	it("renders a wait on children that checked in as the children's, a line each, as Herdr Core reports it", async () => {
+		// Herdr Core ends a children's wait that timed out with reason `timeout`, still with one line per child.
+		const waiting: WaitResult = {
+			terminal: "t3",
+			ended: false,
+			reason: "timeout",
+			status: null,
+			turn: 0,
+			children: [
+				{ terminal: "t7", ended: false, reason: "running", status: null, turn: 3, exit_code: null, signal: null },
+				{ terminal: "t8", ended: false, reason: "running", status: null, turn: 0, exit_code: null, signal: null },
+			],
+		};
+		const operations = await over({ overrides: { "terminal.wait": waiting } });
+
+		const all = await operations.wait({ children: "all" }, { timeout: 3 });
+		const any = await operations.wait({ children: "any" }, { timeout: 3 });
+
+		expect(requests()).toEqual([
+			{ method: "terminal.wait", params: { terminal: "t3", children: "all", timeout: 3, caller: "t3" } },
+			{ method: "terminal.wait", params: { terminal: "t3", children: "any", timeout: 3, caller: "t3" } },
+		]);
+		expect(all.text).toBe(
+			[
+				"The children of t3 are still working: the wait timed out, a check-in and not a failure; wait again in a new call",
+				"  t7 · still working (turn 3)",
+				"  t8 · still working (turn 0)",
+			].join("\n"),
+		);
+		expect(any.text).toBe(
+			[
+				"No news yet from the children of t3: the wait timed out, a check-in and not a failure; wait again in a new call",
+				"  t7 · still working (turn 3)",
+				"  t8 · still working (turn 0)",
+			].join("\n"),
+		);
+	});
+
 	it.each([
 		["all", "None of the children of t3 is working"],
 		["any", "News from the children of t3"],
@@ -447,12 +507,13 @@ describe("the operations", () => {
 		expect(requests()).toEqual([]);
 	});
 
-	it("ends a terminal's program and removes its record when asked", async () => {
+	it("ends a terminal's program and removes its record when asked, having looked up which terminal that is", async () => {
 		const operations = await over();
 
 		const ended = await operations.kill("t9", { remove: true });
 
 		expect(requests()).toEqual([
+			{ method: "terminal.get", params: { terminal: "t9" } },
 			{ method: "terminal.kill", params: { terminal: "t9", caller: "t3" } },
 			{ method: "terminal.rm", params: { terminal: "t9", caller: "t3" } },
 		]);
@@ -462,11 +523,47 @@ describe("the operations", () => {
 	});
 
 	it("leaves a terminal that is still live after a kill in place", async () => {
-		const operations = await over({ overrides: { "terminal.kill": shell } });
+		const operations = await over({ overrides: { "terminal.kill": review } });
 
-		const report = await operations.kill("t3", { remove: true });
+		const report = await operations.kill("t7", { remove: true });
 
-		expect(report.text).toBe("t3 · live, started 3h ago · no status · /bin/zsh · /home/me · not removed: still live");
-		expect(requests()?.map((request) => request.method)).toEqual(["terminal.kill"]);
+		expect(report.text).toBe(
+			't7 "review" · live, started 2m ago · working (turn 3) · template reviewer · claude "Review only src/x.rs. Read-only; no subagents." · /home/me/repo · child of t3 · not removed: still live',
+		);
+		expect(requests()?.map((request) => request.method)).toEqual(["terminal.get", "terminal.kill"]);
+	});
+
+	it("never ends the terminal Pi runs in, by address or by name, and sends nothing but the lookups", async () => {
+		// A core that knows that terminal as t3, and by a name.
+		const operations = await over({
+			overrides: { "terminal.get": (params) => (params.terminal === "t7" ? review : { ...shell, name: "home" }) },
+		});
+
+		await expect(operations.kill("t3")).rejects.toThrow(
+			"t3 is the terminal this Pi runs in: ending it would end this Pi.",
+		);
+		await expect(operations.kill("home")).rejects.toThrow("home is the terminal this Pi runs in");
+
+		expect(requests()).toEqual([
+			{ method: "terminal.get", params: { terminal: "t3" } },
+			{ method: "terminal.get", params: { terminal: "home" } },
+		]);
+	});
+
+	it("ends a terminal the core keeps no record of only as far as the core lets it", async () => {
+		const gone = refusal("not_found", "no terminal t404", "hc ls lists the live terminals");
+		const operations = await over({ overrides: { "terminal.get": gone, "terminal.kill": gone } });
+
+		await expect(operations.kill("t404")).rejects.toMatchObject({ kind: "not_found" });
+
+		expect(requests()?.map((request) => request.method)).toEqual(["terminal.get", "terminal.kill"]);
+	});
+
+	it("asks nothing about the target outside a Herdr Core terminal, where there is none this Pi runs in", async () => {
+		const operations = await over({ caller: null });
+
+		await operations.kill("t9");
+
+		expect(requests()).toEqual([{ method: "terminal.kill", params: { terminal: "t9" } }]);
 	});
 });
