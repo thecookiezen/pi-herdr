@@ -58,10 +58,16 @@ const ReadParams = Type.Object({
 const RunParams = Type.Object({
 	argv: Type.Optional(
 		Type.Array(Type.String(), {
-			description: "The program and its arguments; or a template's name followed by its task.",
+			description:
+				'The program and its arguments: an agent with its task as its argument (["pi", "the task"]) starts interactively on it; or a template\'s name followed by its task.',
 		}),
 	),
-	line: Type.Optional(Type.String({ description: "A shell line instead of argv." })),
+	line: Type.Optional(
+		Type.String({
+			description:
+				"A shell line instead of argv, for programs. An agent belongs in argv: run from a line in a one-shot print mode, or with its output piped or redirected, it draws nothing while it works.",
+		}),
+	),
 	name: Type.Optional(Type.String({ description: "A name unique among the live terminals: 1-32 of a-z 0-9 - _ ." })),
 	cwd: Type.Optional(Type.String({ description: "The folder to start in; by default the core's." })),
 	on: Type.Optional(Type.String({ description: "Another machine, as Herdr Core names it." })),
@@ -206,10 +212,11 @@ function runTool(operations: Operations): ToolDefinition {
 		name: "herdr_run",
 		label: "Herdr: start a terminal",
 		description:
-			"Start a program, an agent or a template in a new Herdr terminal that outlives this call, and return its address. It becomes a child of this Pi's terminal. With `place`, Herdr's window shows it: beside this Pi in its tab (`split`) or in a new tab (`tab`). With `wait`, return once it is not working, with its exit and output; without, come back at once and use herdr_wait and herdr_read.",
+			'Start a program, an agent or a template in a new Herdr terminal that outlives this call, and return its address. It becomes a child of this Pi\'s terminal, listed under it in Herdr\'s agents list. An agent goes in `argv` with its task as its argument, as `["pi", "the task"]`: started interactively, it works on that task at once, where the person can watch and step in. With `place`, Herdr\'s window shows it: beside this Pi in its tab (`split`) or in a new tab (`tab`). With `wait`, return once it is not working, with its exit and output; without, come back at once and use herdr_wait and herdr_read.',
 		promptSnippet: "Start a program, agent or template in a new Herdr terminal (herdr_run).",
 		promptGuidelines: [
-			"Start agents in the background (leave `wait` unset), give each a name and an exact scope, and put the task in the run: a send to a booting agent can be dropped.",
+			'Start agents in the background with `herdr_run` (leave `wait` unset), give each a name and an exact scope, and put the task in the run as the agent\'s own argument: `argv: ["pi", "the task"]` starts a Pi on it at once, and a template takes its task after its name. A send to a booting agent can be dropped.',
+			"Start agents interactively, through `herdr_run` with `argv`: never in a one-shot print mode (`pi -p`, `claude -p`), never through a `line` that pipes or redirects what they write. Such a terminal stays blank while the agent works, so under this Pi in Herdr's agents list there is nothing for the person to watch or step into, and a print mode leaves no agent for a second turn.",
 			"Run anything slow in a Herdr terminal and wait with `herdr_wait`, so you stay reachable, and clean up what you started: `herdr_kill`, with `remove` once you have the result.",
 			"For a Pi the person will use at the same time, pass place: split beside this Pi, or tab for a new tab. A child that works for this Pi needs no place: it shows under this Pi.",
 		],

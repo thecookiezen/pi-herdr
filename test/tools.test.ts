@@ -162,6 +162,19 @@ describe("Herdr tools and Pi wiring", () => {
 		expect(tool("herdr_send").promptGuidelines?.join(" ")).toMatch(/a program that reports no status has none/);
 	});
 
+	it("tells the model to start an agent interactively, since any other start leaves its terminal blank", async () => {
+		load(await core());
+
+		const run = tool("herdr_run");
+		const told = [run.description, ...(run.promptGuidelines ?? []), JSON.stringify(run.parameters)].join(" ");
+
+		// Where the model chooses how to start an agent, the start that shows it working and the ones that hide it are each named.
+		expect(told).toMatch(/argv: \["pi", "the task"\]/);
+		expect(told).toMatch(/one-shot print mode \(`pi -p`, `claude -p`\)/);
+		expect(told).toMatch(/`line` that pipes or redirects/);
+		expect(told).toMatch(/blank while the agent works/);
+	});
+
 	it("places a run beside this Pi in its tab through the window's labels, when asked", async () => {
 		load(
 			await core({

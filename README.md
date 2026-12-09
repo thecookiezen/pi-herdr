@@ -69,6 +69,10 @@ Herdr's core runs terminals and draws nothing: a terminal started with `herdr_ru
 
 Placement goes through the core alone, with the labels the app gives its own terminals, `herdr.space` and `herdr.tab`, copied from this Pi's tab (or the one up its chain of parents): the app adopts a terminal that carries them, whenever it next sees it, so the app need not be open at the time. A placed program outlives the Pi that started it and starts in its folder. This needs Pi to run in a tab of the app, or as a child of a tab's terminal; anywhere else, `place` is refused and says why.
 
+## What a child shows
+
+A child shows what its program draws. An agent started interactively shows its own screen, so the person can watch it work and step in. One started in a one-shot print mode (`pi -p`, `claude -p`) or with its output piped or redirected to a file draws nothing: it looks empty under its parent while it works, and still reports back. So the tools tell the model to start agents interactively, with the task as the agent's argument.
+
 ## How it finds the core
 
 Herdr Core derives its endpoint from a session name and a runtime directory, and puts two variables into the terminals it runs: the endpoint of the core that owns the terminal, and the terminal's own address. This extension resolves, in order:
@@ -84,7 +88,7 @@ Every call opens a connection of its own, writes one JSON-RPC line and reads one
 ## What the model is told
 
 - When Pi runs inside a Herdr Core terminal, one line of the system prompt says which terminal that is and names the tools.
-- `herdr_run`, `herdr_send` and `herdr_wait` carry the guidelines that matter most: start agents in the background with a name, an exact scope and the task in the run; wait with `herdr_wait`, never by sleeping or polling, one wait per call; a send's `wait` is for an agent's turn, which a program without status never has; clean up what was started; a Pi for the person to use at the same time gets a `place`, a child working for it does not.
+- `herdr_run`, `herdr_send` and `herdr_wait` carry the guidelines that matter most: start agents in the background with a name and an exact scope, interactively with the task as the agent's argument, never in a one-shot print mode or with its output piped or redirected, since such a terminal is blank while the agent works; wait with `herdr_wait`, never by sleeping or polling, one wait per call; a send's `wait` is for an agent's turn, which a program without status never has; clean up what was started; a Pi for the person to use at the same time gets a `place`, a child working for it does not.
 - Answers say what a program reported about itself, or that it never did. A read that may be missing something says so first. A send that started nothing says to read before resending, and a template's first message that was not sent says so too.
 
 ## Security boundaries
