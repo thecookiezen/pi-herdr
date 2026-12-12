@@ -61,12 +61,13 @@ describe("the Caller's children in the footer", () => {
 		const broken = child({ address: "t10", name: "lint", status: { state: "error" } });
 		const finishedTurn = child({ address: "t11", name: "check", status: { state: "done" } });
 		const resting = child({ address: "t12", name: "agent", status: { state: "idle" } });
-		const custom = child({ address: "t13", name: "sync", status: { state: "paused" } });
+		const custom = child({ address: "t13", name: "sync", status: { state: "thinking" } });
+		const proto = child({ address: "t14", name: "proto", status: { state: "toString" } });
 
-		const line = childrenLine([broken, finishedTurn, resting, custom], CALLER, { now: NOW, style: tagged });
+		const line = childrenLine([broken, finishedTurn, resting, custom, proto], CALLER, { now: NOW, style: tagged });
 
 		expect(line).toBe(
-			"[error]t10 lint error[/error] · [dim]t11 check done[/dim] · [dim]t12 agent idle[/dim] · t13 sync paused",
+			"[error]t10 lint error[/error] · [dim]t11 check done[/dim] · [dim]t12 agent idle[/dim] · t13 sync thinking · t14 proto toString",
 		);
 	});
 
@@ -94,15 +95,15 @@ describe("the Caller's children in the footer", () => {
 		expect(line).toBe("t7 working 40s · t8 running 1m · t9 build running 2m");
 	});
 
-	it("falls back to created_ms when a working child has no status_ms, formats each duration unit, and keeps remote addresses", () => {
+	it("falls back to created_ms when a working child has no status_ms, formats each duration unit, and keeps another Machine's Address", () => {
 		const children = [
 			child({ address: "t1", name: null, status: { state: "working" }, status_ms: null, created_ms: NOW + 5 * SECOND }),
 			child({ address: "t2", name: null, status: { state: "working" }, status_ms: NOW - 3 * HOUR }),
-			child({ address: "vps/t3", name: "remote", status: { state: "working" }, status_ms: NOW - 2 * DAY }),
+			child({ address: "vps/t3", name: "bench", status: { state: "working" }, status_ms: NOW - 2 * DAY }),
 		];
 
 		const line = childrenLine(children, CALLER, { now: NOW });
 
-		expect(line).toBe("t1 working 0s · t2 working 3h · vps/t3 remote working 2d");
+		expect(line).toBe("t1 working 0s · t2 working 3h · vps/t3 bench working 2d");
 	});
 });

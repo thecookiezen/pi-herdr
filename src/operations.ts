@@ -128,14 +128,17 @@ const AGES: ReadonlyArray<readonly [unit: string, length: number]> = [
 	["s", 1000],
 ];
 
-/** An age in one unit: `40s ago`, `2m ago`, `3h ago`, `2d ago`. */
-function ago(then: number, now: number): string {
-	const elapsed = Math.max(0, now - then);
+/** A compact duration in one unit: `0s`, `40s`, `2m`, `3h`, `2d`. */
+export function elapsed(then: number, now: number): string {
+	const ms = Math.max(0, now - then);
 	for (const [unit, length] of AGES) {
-		if (elapsed >= length) return `${Math.floor(elapsed / length)}${unit} ago`;
+		if (ms >= length) return `${Math.floor(ms / length)}${unit}`;
 	}
-	return "0s ago";
+	return "0s";
 }
+
+/** An age in one unit: `40s ago`, `2m ago`, `3h ago`, `2d ago`. */
+const ago = (then: number, now: number): string => `${elapsed(then, now)} ago`;
 
 const typed = (argument: string): string => (/[\s"]/.test(argument) ? JSON.stringify(argument) : argument);
 

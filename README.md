@@ -76,7 +76,7 @@ Placement goes through the core alone, with the labels the app gives its own ter
 
 A child shows what its program draws. An agent started interactively shows its own screen, so the person can watch it work and step in. One started in a one-shot print mode (`pi -p`, `claude -p`) or with its output piped or redirected to a file draws nothing: it looks empty under its parent while it works, and still reports back. So the tools tell the model to start agents interactively, with the task as the agent's argument.
 
-When Pi runs inside a Herdr Core terminal with UI enabled, Pi's footer also shows its live children (`t10 tests blocked · t9 review working 2m`), refreshed from `terminal.list` on `session_start` and `turn_end`, and cleared when none remain. Blocked children come first and are highlighted so a child waiting for a person stands out without opening the agents list; nothing is drawn when `ctx.hasUI` is false or outside a Herdr Core terminal.
+When Pi runs inside a Herdr Core terminal with UI enabled, Pi's footer also shows its live children (`t10 tests blocked · t9 review working 2m`), refreshed from `terminal.list` on `session_start` and `turn_end`, and cleared when none remain. Blocked children come first and are highlighted so a child that needs a person stands out without opening the agents list; nothing is drawn when `ctx.hasUI` is false or outside a Herdr Core terminal.
 
 ## Documents between agents
 

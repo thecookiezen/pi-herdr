@@ -1,11 +1,12 @@
 /**
  * The Caller's live children, formatted into a single compact line for Pi's footer:
  * Blocked children come first so narrow terminals do not truncate them away, and each
- * entry takes its tone from the status its program reported.
+ * entry takes its tone from the Status its program reported.
  */
+import { elapsed } from "./operations.ts";
 import type { Address, Terminal } from "./protocol.ts";
 
-/** The emphasis an entry carries in the footer, mapped onto Pi's theme by the caller. */
+/** The emphasis an entry carries in the footer, mapped onto Pi's theme by `style`. */
 export type Tone = "warning" | "error" | "dim";
 
 export type Styler = (tone: Tone, text: string) => string;
@@ -15,50 +16,30 @@ export type ChildrenLineOptions = {
 	style?: Styler;
 };
 
-const SECOND = 1000;
-const MINUTE = 60 * SECOND;
-const HOUR = 60 * MINUTE;
-const DAY = 24 * HOUR;
-
-const UNITS: ReadonlyArray<readonly [unit: string, length: number]> = [
-	["d", DAY],
-	["h", HOUR],
-	["m", MINUTE],
-	["s", SECOND],
-];
-
-const TONES: Record<string, Tone | undefined> = {
-	blocked: "warning",
-	error: "error",
-	idle: "dim",
-	done: "dim",
-};
+const TONES = new Map<string, Tone>([
+	["blocked", "warning"],
+	["error", "error"],
+	["idle", "dim"],
+	["done", "dim"],
+]);
 
 const isBlocked = (terminal: Terminal): boolean => terminal.status?.state === "blocked";
 
-function elapsed(then: number, now: number): string {
-	const ms = Math.max(0, now - then);
-	for (const [unit, length] of UNITS) {
-		if (ms >= length) return `${Math.floor(ms / length)}${unit}`;
-	}
-	return "0s";
-}
-
 function entry(child: Terminal, now: number, style: Styler | undefined): string {
-	const state = child.status?.state || undefined;
+	const status = child.status?.state || undefined;
 	const parts = [child.address];
 	if (child.name) parts.push(child.name);
-	if (state) {
-		parts.push(state);
-		if (state === "working") {
+	if (status) {
+		parts.push(status);
+		if (status === "working") {
 			parts.push(elapsed(child.status_ms ?? child.created_ms, now));
 		}
 	} else {
-		// A live program that never reported a status works until it exits.
+		// A live program that never reported a Status works until it exits.
 		parts.push("running", elapsed(child.created_ms, now));
 	}
 	const text = parts.join(" ");
-	const tone = state ? TONES[state] : undefined;
+	const tone = status ? TONES.get(status) : undefined;
 	return tone && style ? style(tone, text) : text;
 }
 
