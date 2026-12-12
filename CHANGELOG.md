@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Pi's footer shows the Caller's live children via `ctx.ui.setStatus`, refreshed from `terminal.list` on `session_start` and `turn_end` and cleared when none remain. Blocked children come first and stand out in the theme's warning color; nothing is drawn when `ctx.hasUI` is false or outside a Herdr Core terminal.
+
 ## 0.1.2
 
 - `herdr_doc_get` and `herdr_doc_set` read and write the JSON documents Herdr Core keeps by name, each answer stating the version, so a compare-and-set is two calls with nothing held between them. A write on a version that has moved on is refused with the core's `conflict` and hint; `null` deletes a document and keeps its version. A name follows the terminal name rules, so a branch goes in with a dash (`review-main`).

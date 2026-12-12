@@ -76,6 +76,8 @@ Placement goes through the core alone, with the labels the app gives its own ter
 
 A child shows what its program draws. An agent started interactively shows its own screen, so the person can watch it work and step in. One started in a one-shot print mode (`pi -p`, `claude -p`) or with its output piped or redirected to a file draws nothing: it looks empty under its parent while it works, and still reports back. So the tools tell the model to start agents interactively, with the task as the agent's argument.
 
+When Pi runs inside a Herdr Core terminal with UI enabled, Pi's footer also shows its live children (`t10 tests blocked · t9 review working 2m`), refreshed from `terminal.list` on `session_start` and `turn_end`, and cleared when none remain. Blocked children come first and are highlighted so a child waiting for a person stands out without opening the agents list; nothing is drawn when `ctx.hasUI` is false or outside a Herdr Core terminal.
+
 ## Documents between agents
 
 Herdr Core keeps opaque JSON documents by name (`doc.get`, `doc.set`), on this core or on a machine, and moves a document's version on with every write. Between agents started from one Pi, that is the place for what a screen is bad at: a reviewer's findings, one document per branch; a plan for a child to follow; the parts of a fan-out as they come in. The alternatives ask more of the agents: a file needs a path and a format agreed beforehand, and a read of a child's screen gives text meant for a person.
@@ -129,8 +131,9 @@ npm pack --dry-run --ignore-scripts
 pi-herdr/
 ├── package.json             # Pi manifest, peer dependencies, build scripts
 ├── src/
-│   ├── index.ts             # Pi wiring: the tools, the raw tool, /herdr, and the prompt line, over the operations
+│   ├── index.ts             # Pi wiring: the tools, the raw tool, /herdr, the prompt line, and the footer status
 │   ├── operations.ts        # What an agent does with Herdr Core: one call each, with the caller, rendered for the model
+│   ├── children.ts          # The Caller's live children, formatted into one line for Pi's footer
 │   ├── core.ts              # The Core client: one JSON-RPC call per connection; refusals, unreachable cores, aborts
 │   ├── endpoint.ts          # Where the core listens, and which terminal Pi runs in, from the environment
 │   └── protocol.ts          # Herdr Core's wire vocabulary, mirrored from its OpenRPC document
@@ -138,7 +141,8 @@ pi-herdr/
 │   ├── endpoint.test.ts     # Endpoint and caller discovery from supplied environments
 │   ├── core.test.ts         # The client against real sockets: framing, refusals, failures, aborts
 │   ├── operations.test.ts   # Each operation's call and rendering over a scripted core, placement included
-│   ├── tools.test.ts        # Pi wiring: the tools, the raw tool, /herdr, and the system prompt
+│   ├── children.test.ts     # Filtering, ordering, styling and formatting of the Caller's live children for the footer
+│   ├── tools.test.ts        # Pi wiring: the tools, the raw tool, /herdr, the footer status, and the system prompt
 │   ├── core-fixture.ts      # The scripted core on a real socket, shared by the suites
 │   ├── sample.ts            # Terminal records and a document as Herdr Core sends them, and the script that answers them
 │   └── package.test.mjs     # Compiled export and real Pi loader tests

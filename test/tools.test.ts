@@ -12,7 +12,11 @@ import type {
 	ExtensionHandler,
 	ExtensionToolContext,
 	RegisteredCommand,
+	SessionShutdownEvent,
+	SessionStartEvent,
 	ToolDefinition,
+	TurnEndEvent,
+	TurnEndEventResult,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import { AbortedError, createCore } from "../src/core.ts";
@@ -25,7 +29,11 @@ describe("Herdr tools and Pi wiring", () => {
 	let tools: Map<string, ToolDefinition>;
 	let commands: Map<string, Omit<RegisteredCommand, "name" | "sourceInfo">>;
 	let beforeAgentStart: ExtensionHandler<BeforeAgentStartEvent, BeforeAgentStartEventResult>;
+	let sessionStart: ExtensionHandler<SessionStartEvent> | undefined;
+	let sessionShutdown: ExtensionHandler<SessionShutdownEvent> | undefined;
+	let turnEnd: ExtensionHandler<TurnEndEvent, TurnEndEventResult> | undefined;
 	let notified: Array<{ text: string; level: string | undefined }>;
+	let statuses: Array<{ key: string; text: string | undefined }>;
 
 	async function core(overrides: Script = {}): Promise<ScriptedCore> {
 		scripted = await startCore(script(overrides));
@@ -36,7 +44,11 @@ describe("Herdr tools and Pi wiring", () => {
 	function load(core: ScriptedCore, caller: string | null = CALLER) {
 		tools = new Map();
 		commands = new Map();
+		sessionStart = undefined;
+		sessionShutdown = undefined;
+		turnEnd = undefined;
 		notified = [];
+		statuses = [];
 		createExtension({
 			resolveEndpoint: () => core.endpoint,
 			resolveCaller: () => (caller === null ? undefined : caller),
@@ -52,6 +64,12 @@ describe("Herdr tools and Pi wiring", () => {
 				// The registration name decides the handler's event and result types.
 				if (event === "before_agent_start") {
 					beforeAgentStart = handler as ExtensionHandler<BeforeAgentStartEvent, BeforeAgentStartEventResult>;
+				} else if (event === "session_start") {
+					sessionStart = handler as ExtensionHandler<SessionStartEvent>;
+				} else if (event === "session_shutdown") {
+					sessionShutdown = handler as ExtensionHandler<SessionShutdownEvent>;
+				} else if (event === "turn_end") {
+					turnEnd = handler as ExtensionHandler<TurnEndEvent, TurnEndEventResult>;
 				}
 				return () => {};
 			},
@@ -81,6 +99,26 @@ describe("Herdr tools and Pi wiring", () => {
 		return registered.handler(args, {
 			ui: { notify: (text: string, level?: string) => notified.push({ text, level }) },
 		} as unknown as ExtensionCommandContext);
+	};
+	const uiContext = (hasUI = true): ExtensionContext =>
+		({
+			hasUI,
+			ui: {
+				setStatus: (key: string, text: string | undefined) => statuses.push({ key, text }),
+				theme: { fg: (color: string, text: string) => `[${color}]${text}[/${color}]` },
+			},
+		}) as unknown as ExtensionContext;
+	const emitTurnEnd = (ctx = uiContext()) => {
+		if (!turnEnd) throw new Error("No handler registered for turn_end");
+		return turnEnd({} as TurnEndEvent, ctx);
+	};
+	const emitSessionStart = (ctx = uiContext()) => {
+		if (!sessionStart) throw new Error("No handler registered for session_start");
+		return sessionStart({} as SessionStartEvent, ctx);
+	};
+	const emitSessionShutdown = (ctx = uiContext()) => {
+		if (!sessionShutdown) throw new Error("No handler registered for session_shutdown");
+		return sessionShutdown({} as SessionShutdownEvent, ctx);
 	};
 
 	it("registers a typed tool per operation and the raw tool, each saying what it is for", async () => {
@@ -439,5 +477,117 @@ describe("Herdr tools and Pi wiring", () => {
 
 		expect(notified).toEqual([{ text: "Usage: /herdr [methods]", level: "warning" }]);
 		expect(requests()).toEqual([]);
+	});
+
+	it("shows the Caller's live children in Pi's footer on turn_end and clears it when none remain", async () => {
+		const blocked = {
+			...review,
+			address: "t10",
+			name: "tests",
+			status: { state: "blocked", kind: "permission" },
+		};
+		let terminals = [shell, review, blocked];
+		load(
+			await core({
+				"terminal.list": () => ({ terminals, machines: [], hidden_finished: 0 }),
+			}),
+		);
+
+		await emitTurnEnd();
+		terminals = [shell];
+		await emitTurnEnd();
+
+		expect(requests()).toEqual([
+			{ method: "terminal.list", params: {} },
+			{ method: "terminal.list", params: {} },
+		]);
+		expect(statuses).toEqual([
+			{
+				key: "herdr",
+				text: expect.stringMatching(/^\[warning\]t10 tests blocked\[\/warning\] · t7 review working \S+$/),
+			},
+			{ key: "herdr", text: undefined },
+		]);
+	});
+
+	it("populates the footer on session_start so existing children appear before the first turn", async () => {
+		load(await core());
+
+		await emitSessionStart();
+
+		expect(requests()).toEqual([{ method: "terminal.list", params: {} }]);
+		expect(statuses).toEqual([{ key: "herdr", text: expect.stringMatching(/^t7 review working \S+$/) }]);
+	});
+
+	it("draws nothing and makes no Core call when ctx.hasUI is false", async () => {
+		load(await core());
+
+		await emitSessionStart(uiContext(false));
+		await emitTurnEnd(uiContext(false));
+
+		expect(requests()).toEqual([]);
+		expect(statuses).toEqual([]);
+	});
+
+	it("draws nothing and makes no Core call outside a Herdr Core terminal", async () => {
+		load(await core(), null);
+
+		await emitSessionStart();
+		await emitTurnEnd();
+
+		expect(requests()).toEqual([]);
+		expect(statuses).toEqual([]);
+	});
+
+	it("clears the footer quietly when the Core is unreachable, without failing the turn", async () => {
+		const up = await core();
+		load(up);
+		await emitSessionStart();
+		await up.close();
+
+		await expect(emitTurnEnd()).resolves.toBeUndefined();
+
+		expect(statuses).toEqual([
+			{ key: "herdr", text: expect.stringMatching(/^t7 review working \S+$/) },
+			{ key: "herdr", text: undefined },
+		]);
+	});
+
+	it("drops an in-flight footer refresh when superseded or on session_shutdown", async () => {
+		const arrived = new Map<number, () => void>();
+		const waitFor = (id: number) =>
+			new Promise<void>((resolve) => {
+				arrived.set(id, resolve);
+			});
+		const slow = await listen((socket) => {
+			lines(socket, (line) => {
+				const request = JSON.parse(line) as { id: number };
+				arrived.get(request.id)?.();
+				// Answer only the second refresh; leave the first and third hanging until aborted.
+				if (request.id === 2) {
+					socket.write(
+						`${JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { terminals: [shell, review], machines: [], hidden_finished: 0 } })}\n`,
+					);
+				}
+			});
+		});
+		scripted = { ...slow, requests: [] };
+		load(scripted);
+
+		const firstSent = waitFor(1);
+		const stale = emitSessionStart();
+		await firstSent;
+		const fresh = emitTurnEnd();
+		await Promise.all([stale, fresh]);
+
+		expect(statuses).toEqual([{ key: "herdr", text: expect.stringMatching(/^t7 review working \S+$/) }]);
+
+		// Start another hanging refresh, then shut the session down: it settles quietly and leaves the footer alone.
+		const thirdSent = waitFor(3);
+		const duringShutdown = emitTurnEnd();
+		await thirdSent;
+		await emitSessionShutdown();
+		await expect(duringShutdown).resolves.toBeUndefined();
+		expect(statuses).toHaveLength(1);
 	});
 });

@@ -22,7 +22,9 @@ const toolNames = [
 	"herdr_wait",
 ];
 
-test("the built ESM export registers the tools, the command, and the prompt hook", () => {
+const eventNames = ["before_agent_start", "session_shutdown", "session_start", "turn_end"];
+
+test("the built ESM export registers the tools, the command, and the hooks", () => {
 	// The factory is exported beside the default that binds production.
 	assert.equal(typeof entry.createExtension, "function");
 	const tools = [];
@@ -35,7 +37,7 @@ test("the built ESM export registers the tools, the command, and the prompt hook
 	});
 	assert.deepEqual(tools.sort(), toolNames);
 	assert.deepEqual(commands, ["herdr"]);
-	assert.deepEqual(events, ["before_agent_start"]);
+	assert.deepEqual(events.sort(), eventNames);
 });
 
 test("Pi discovers and loads the source manifest and the compiled entry", async () => {
@@ -58,7 +60,7 @@ test("Pi discovers and loads the source manifest and the compiled entry", async 
 			const extension = loaded.extensions[0];
 			assert.deepEqual([...extension.tools.keys()].sort(), toolNames);
 			assert.deepEqual([...extension.commands.keys()], ["herdr"]);
-			assert.deepEqual([...extension.handlers.keys()].sort(), ["before_agent_start"]);
+			assert.deepEqual([...extension.handlers.keys()].sort(), eventNames);
 		}
 	} finally {
 		await rm(root, { recursive: true, force: true });

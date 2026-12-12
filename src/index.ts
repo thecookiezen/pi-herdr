@@ -1,18 +1,21 @@
 /**
  * The Pi wiring: Herdr Core's operations as tools, the raw `herdr` tool for every other method, the /herdr command,
- * and the prompt line that tells the model which terminal it runs in. The Core's protocol is protocol.ts, reached
- * through core.ts; the endpoint and the caller come from endpoint.ts; what an agent can do is operations.ts.
+ * the prompt line that tells the model which terminal it runs in, and the footer line showing the Caller's live
+ * children. The Core's protocol is protocol.ts, reached through core.ts; the endpoint and the caller come from
+ * endpoint.ts; what an agent can do is operations.ts; how live children read in the footer is children.ts.
  */
 
 import type {
 	ExtensionCommandContext,
+	ExtensionContext,
 	ExtensionFactory,
 	RegisteredCommand,
 	ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 
-import { type Core, createCore } from "./core.ts";
+import { childrenLine } from "./children.ts";
+import { AbortedError, type Core, createCore } from "./core.ts";
 import { type Endpoint, type Environment, localHost, resolveCaller, resolveEndpoint } from "./endpoint.ts";
 import {
 	createOperations,
@@ -451,6 +454,40 @@ function herdrCommand(context: {
 	};
 }
 
+const FOOTER_KEY = "herdr";
+
+function footerRefresher(core: Core, caller: Address | undefined) {
+	let inflight: AbortController | undefined;
+
+	const stop = () => {
+		inflight?.abort();
+		inflight = undefined;
+	};
+
+	const refresh = async (ctx: ExtensionContext): Promise<void> => {
+		if (!caller || !ctx.hasUI) return;
+		inflight?.abort();
+		const controller = new AbortController();
+		inflight = controller;
+		try {
+			const listed = await core.call("terminal.list", {}, controller.signal);
+			if (inflight !== controller) return;
+			inflight = undefined;
+			const line = childrenLine(listed.terminals, caller, {
+				style: (tone, text) => ctx.ui.theme.fg(tone, text),
+			});
+			ctx.ui.setStatus(FOOTER_KEY, line);
+		} catch (error) {
+			if (inflight !== controller) return;
+			inflight = undefined;
+			if (error instanceof AbortedError) return;
+			ctx.ui.setStatus(FOOTER_KEY, undefined);
+		}
+	};
+
+	return { refresh, stop };
+}
+
 export function createExtension(deps: ExtensionDependencies): ExtensionFactory {
 	return (pi) => {
 		const env = process.env;
@@ -458,6 +495,7 @@ export function createExtension(deps: ExtensionDependencies): ExtensionFactory {
 		const caller = deps.resolveCaller(env, endpoint);
 		const core = deps.createCore(endpoint);
 		const operations = createOperations({ core, caller });
+		const footer = footerRefresher(core, caller);
 
 		for (const tool of typedTools(operations)) pi.registerTool(tool);
 		pi.registerTool(rawTool(core));
@@ -465,6 +503,9 @@ export function createExtension(deps: ExtensionDependencies): ExtensionFactory {
 		pi.on("before_agent_start", (event) =>
 			caller ? { systemPrompt: `${event.systemPrompt}\n\n${situated(caller)}` } : undefined,
 		);
+		pi.on("session_start", (_event, ctx) => footer.refresh(ctx));
+		pi.on("turn_end", (_event, ctx) => footer.refresh(ctx));
+		pi.on("session_shutdown", () => footer.stop());
 	};
 }
 
