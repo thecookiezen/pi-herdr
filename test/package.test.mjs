@@ -11,6 +11,8 @@ import herdrExtension, * as entry from "../dist/index.js";
 const packageRoot = fileURLToPath(new URL("../", import.meta.url));
 const toolNames = [
 	"herdr",
+	"herdr_doc_get",
+	"herdr_doc_set",
 	"herdr_get",
 	"herdr_kill",
 	"herdr_list",

@@ -2,7 +2,7 @@
 // answers them from: a person's shell, an agent started from a template, a build that has ended. The suites that
 // render or route terminals share them. Ages are relative to NOW.
 
-import type { Address, HelloResult, Terminal } from "../src/protocol.ts";
+import type { Address, DocGetResult, HelloResult, Terminal } from "../src/protocol.ts";
 import { refusal, type Script } from "./core-fixture.ts";
 
 export const NOW = 1_800_000_000_000;
@@ -100,6 +100,12 @@ export const hello: HelloResult = {
 	methods: ["hello", "machine.exec", "terminal.get", "terminal.kill", "terminal.list", "terminal.wait"],
 };
 
+/** A reviewer's findings, as a child keeps them in a document and `doc.get` answers for them. */
+export const findings: DocGetResult = {
+	value: { branch: "main", findings: ["src/x.rs:12: borrows twice"] },
+	version: 2,
+};
+
 /** The sample terminal an address names, by address or by name; a refusal as the core gives it otherwise. */
 export function terminal(address: Address | undefined): Terminal | ReturnType<typeof refusal> {
 	const found = [shell, review, build].find((candidate) => candidate.address === address || candidate.name === address);
@@ -122,6 +128,9 @@ export function script(overrides: Script = {}): Script {
 		"terminal.wait": { terminal: "t7", ended: true, reason: "status", status: "done", turn: 4 },
 		"terminal.kill": { ...build, reason: "killed", exit_code: null, signal: 15 },
 		"terminal.rm": { removed: "t9" },
+		// As the core answers: a name it keeps nothing under reads as version 0, and a write answers with the version it moved the document to.
+		"doc.get": (params) => (params.name === "review-main" ? findings : { value: null, version: 0 }),
+		"doc.set": { version: findings.version + 1 },
 		...overrides,
 	};
 }

@@ -8,6 +8,8 @@ import { randomBytes } from "node:crypto";
 import { type Core, CoreError } from "./core.ts";
 import type {
 	Address,
+	DocGetResult,
+	DocSetResult,
 	FirstMessage,
 	Json,
 	MachineView,
@@ -79,6 +81,11 @@ export type WaitOptions = {
 	timeout?: number;
 };
 
+export type DocOptions = {
+	/** Another machine, as `machine.list` names it. */
+	on?: string;
+};
+
 /** What an agent does with Herdr Core. A call whose signal aborts ends at once, without an answer. */
 export type Operations = {
 	/** The live terminals, or every terminal, one line each. */
@@ -95,6 +102,10 @@ export type Operations = {
 	wait(target: WaitTarget, options?: WaitOptions, signal?: AbortSignal): Promise<Report>;
 	/** A terminal's program ended; the terminal removed too when asked and finished. The caller's own is refused, whichever way it is named. */
 	kill(terminal: Address, options?: { remove?: boolean }, signal?: AbortSignal): Promise<Report>;
+	/** A document by name with its version, which its next write carries. */
+	docGet(name: string, options?: DocOptions, signal?: AbortSignal): Promise<Report>;
+	/** A document written whole, or deleted with `null`, while its version is still the one read; one that moved on is a `conflict` refusal. */
+	docSet(name: string, value: Json, version: number, options?: DocOptions, signal?: AbortSignal): Promise<Report>;
 };
 
 /** The parameters to send: the given ones without their undefined entries, so Herdr Core applies its own defaults. */
@@ -393,6 +404,30 @@ function sendReport(result: SendResult, terminal: Address, options: SendOptions)
 	return lines.filter(present).join("\n");
 }
 
+function whereKept(name: string, on: string | undefined): string {
+	return on ? `${name} on ${on}` : name;
+}
+
+function docGetReport(name: string, result: DocGetResult, on: string | undefined): string {
+	const { version } = result;
+	const heading = `${whereKept(name, on)} at version ${version}:`;
+	if (result.value !== null) return `${heading}\n${JSON.stringify(result.value, null, 2)}`;
+	// Zero is a name never written; a later version with nothing under it is a deletion, which keeps the version.
+	const gone =
+		version === 0
+			? "no document, never written. A first write carries version 0."
+			: `no document, deleted. To write it again, carry version ${version}.`;
+	return `${heading} ${gone}`;
+}
+
+function docSetReport(name: string, value: Json, result: DocSetResult, on: string | undefined): string {
+	const { version } = result;
+	if (value === null) {
+		return `Deleted ${whereKept(name, on)}, now at version ${version} with no document: to write it again, carry version ${version}.`;
+	}
+	return `Wrote ${whereKept(name, on)}, now at version ${version}: its next write carries version ${version}.`;
+}
+
 export function createOperations(options: OperationsOptions): Operations {
 	const { core } = options;
 	const caller = options.caller;
@@ -545,6 +580,16 @@ export function createOperations(options: OperationsOptions): Operations {
 			const result = await core.call("terminal.kill", sent({ terminal, caller }), signal);
 			const removal = options.remove ? ` · ${await remove(result, signal)}` : "";
 			return { text: `${summary(result, now())}${removal}`, result };
+		},
+
+		async docGet(name, options = {}, signal) {
+			const result = await core.call("doc.get", sent({ name, on: options.on }), signal);
+			return { text: docGetReport(name, result, options.on), result };
+		},
+
+		async docSet(name, value, version, options = {}, signal) {
+			const result = await core.call("doc.set", sent({ name, value, version, on: options.on }), signal);
+			return { text: docSetReport(name, value, result, options.on), result };
 		},
 	};
 }

@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.1.0 - unreleased
+## 0.1.2
+
+- `herdr_doc_get` and `herdr_doc_set` read and write the JSON documents Herdr Core keeps by name, each answer stating the version, so a compare-and-set is two calls with nothing held between them. A write on a version that has moved on is refused with the core's `conflict` and hint; `null` deletes a document and keeps its version. A name follows the terminal name rules, so a branch goes in with a dash (`review-main`).
+
+## 0.1.0
 
 - Typed tools over Herdr Core: `herdr_list`, `herdr_get`, `herdr_read`, `herdr_run`, `herdr_send`, `herdr_wait` and `herdr_kill`, and the raw `herdr` tool for any other method.
 - `herdr_run` puts what it starts on screen with `place`, through the core's adoption labels: `split`, a pane beside this Pi in its tab, or `tab`, a new tab of its space. A placed program outlives the Pi that started it and starts in its folder.

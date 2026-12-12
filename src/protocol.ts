@@ -151,6 +151,19 @@ export type RemoveResult = {
 	removed: Address;
 };
 
+/** What `doc.get` answers: the document under a name, and its version. A name never written reads as null at version 0; a deletion keeps its version. */
+export type DocGetResult = {
+	/** Any JSON value; null when nothing is under the name. */
+	value: Json;
+	/** Goes up with every write, a deletion included. The next write carries it. */
+	version: number;
+};
+
+/** What `doc.set` answers: the version the write left the document at, which its next write carries. */
+export type DocSetResult = {
+	version: number;
+};
+
 export type CoreInfo = {
 	id: string;
 	name: string;
@@ -222,6 +235,22 @@ export type Targeted = {
 	caller?: Address;
 };
 
+/** A document by name: this core's, or a machine's with `on`. Documents are the core's, not a terminal's, so no caller goes with them. */
+export type DocParams = {
+	/** Under the terminal name rules: 1-32 of a-z 0-9 - _ ., starting with a lowercase letter or digit, not shaped like an address (`t7`). */
+	name: string;
+	/** Another machine, as `machine.list` names it; omitted for this core. */
+	on?: string | null;
+};
+
+/** What `doc.set` takes: a document, and the version it was read at. */
+export type DocSetParams = DocParams & {
+	/** Any JSON value, at most 1 MiB when serialized; null deletes the document, keeping its version. */
+	value: Json;
+	/** The version `doc.get` gave: the write is refused (`conflict`) unless the document is still at it. Zero for a name never written. */
+	version: number;
+};
+
 export type Calls = {
 	hello: { params: { framed?: boolean }; result: HelloResult };
 	"terminal.list": { params: { all?: boolean }; result: ListResult };
@@ -232,6 +261,8 @@ export type Calls = {
 	"terminal.wait": { params: WaitParams; result: WaitResult };
 	"terminal.kill": { params: Targeted; result: Terminal };
 	"terminal.rm": { params: Targeted; result: RemoveResult };
+	"doc.get": { params: DocParams; result: DocGetResult };
+	"doc.set": { params: DocSetParams; result: DocSetResult };
 };
 
 /** A method this extension calls with typed parameters. Any other method is a plain string. */

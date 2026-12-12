@@ -23,7 +23,7 @@ import {
 	type WaitOptions,
 	type WaitTarget,
 } from "./operations.ts";
-import type { Address, HelloResult, Params } from "./protocol.ts";
+import type { Address, HelloResult, Json, Params } from "./protocol.ts";
 
 export type ExtensionDependencies = {
 	resolveEndpoint: (env: Environment) => Endpoint;
@@ -44,6 +44,7 @@ function productionDependencies(): ExtensionDependencies {
 const failure = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 const ADDRESS = Type.String({ description: "The terminal: its address such as t7, its name, or machine/t7." });
+const MACHINE = Type.String({ description: "Another machine, as Herdr Core names it." });
 const SECONDS = (description: string) => Type.Number({ description });
 const ListParams = Type.Object({
 	all: Type.Optional(Type.Boolean({ description: "Include finished terminals." })),
@@ -70,7 +71,7 @@ const RunParams = Type.Object({
 	),
 	name: Type.Optional(Type.String({ description: "A name unique among the live terminals: 1-32 of a-z 0-9 - _ ." })),
 	cwd: Type.Optional(Type.String({ description: "The folder to start in; by default the core's." })),
-	on: Type.Optional(Type.String({ description: "Another machine, as Herdr Core names it." })),
+	on: Type.Optional(MACHINE),
 	labels: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "Labels, key and value." })),
 	keep: Type.Optional(Type.Boolean({ description: "Bring the terminal back in place after it is lost." })),
 	outliveParent: Type.Optional(
@@ -131,6 +132,28 @@ const KillParams = Type.Object({
 	terminal: ADDRESS,
 	remove: Type.Optional(Type.Boolean({ description: "Also remove the finished terminal's record." })),
 });
+const DOC_NAME = Type.String({
+	description:
+		"The document's name, under the terminal name rules: 1-32 of a-z 0-9 - _ . starting with a lowercase letter or digit, and not shaped like an address (t7). So review-main, not review/main.",
+});
+const DOC_ON = Type.Optional(MACHINE);
+const DocGetParams = Type.Object({
+	name: DOC_NAME,
+	on: DOC_ON,
+});
+const DocSetParams = Type.Object({
+	name: DOC_NAME,
+	value: Type.Unknown({
+		description:
+			"The document: any JSON value, passed as JSON itself and not as a string of JSON, at most 1 MiB. null deletes the document and keeps its version.",
+	}),
+	version: Type.Integer({
+		minimum: 0,
+		description:
+			"The version herdr_doc_get stated, 0 for a name never written. The write is refused (conflict) when the document has moved on since: read it again, then decide.",
+	}),
+	on: DOC_ON,
+});
 const RawParams = Type.Object({
 	method: Type.String({
 		description: "The Herdr Core API method, such as terminal.label or machine.exec; /herdr methods lists them.",
@@ -159,7 +182,7 @@ const answer = (report: Report) => ({
 function situated(caller: Address): string {
 	return [
 		`This Pi runs inside Herdr Core, as terminal ${caller}.`,
-		"Start, talk to and wait for other programs and agents with the herdr_run, herdr_send, herdr_wait, herdr_read and herdr_list tools:",
+		"Start, talk to and wait for other programs and agents with the herdr_run, herdr_send, herdr_wait, herdr_read and herdr_list tools, and pass documents between agents with herdr_doc_get and herdr_doc_set:",
 		"they reach Herdr Core from the host, where the shell may be sandboxed and lack the hc command.",
 		"To open another Pi on screen, herdr_run with argv pi and place split, beside this one in its tab; with place tab, in a new tab.",
 	].join(" ");
@@ -315,7 +338,42 @@ function typedTools(operations: Operations): ToolDefinition[] {
 		sendTool(operations),
 		waitTool(operations),
 		killTool(operations),
+		docGetTool(operations),
+		docSetTool(operations),
 	];
+}
+
+function docGetTool(operations: Operations): ToolDefinition {
+	return {
+		name: "herdr_doc_get",
+		label: "Herdr: read a document",
+		description:
+			"Read the JSON document Herdr Core keeps under a name, with its version: on this core, or on a machine with `on`. The version is what a write carries: pass it to `herdr_doc_set` to change the document; that write is refused when the document moved on since. Version 0 with no document means never written; a later version with no document means deleted.",
+		promptSnippet: "Read a document Herdr Core keeps by name, with its version (herdr_doc_get).",
+		parameters: DocGetParams,
+		async execute(_id, params: Static<typeof DocGetParams>, signal) {
+			return answer(await operations.docGet(params.name, { on: params.on }, signal));
+		},
+	};
+}
+
+function docSetTool(operations: Operations): ToolDefinition {
+	return {
+		name: "herdr_doc_set",
+		label: "Herdr: write a document",
+		description:
+			"Write a JSON document under a name, replacing it whole, while `version` is still the one `herdr_doc_get` stated: `value: null` deletes it and keeps its version. Answers with the new version, which its next write carries. When the document was written in between, the write is refused with `conflict`: read again, then decide. At most 1 MiB; every write emits a doc event.",
+		promptSnippet: "Write a document Herdr Core keeps by name, with the version it was read at (herdr_doc_set).",
+		promptGuidelines: [
+			"Between agents, keep what a screen is bad at in a document, written with `herdr_doc_set` and read with `herdr_doc_get`: a reviewer's findings, a plan for a child to follow, the parts of a fan-out as they come in. A file needs a path and a format agreed beforehand, and a read of a child's screen gives text meant for a person.",
+		],
+		parameters: DocSetParams,
+		async execute(_id, params: Static<typeof DocSetParams>, signal) {
+			// A document is opaque: the value crosses as the model gave it, for the core to keep as it is or refuse.
+			const value = params.value as Json;
+			return answer(await operations.docSet(params.name, value, params.version, { on: params.on }, signal));
+		},
+	};
 }
 
 function rawTool(core: Core): ToolDefinition {

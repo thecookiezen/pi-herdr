@@ -48,6 +48,14 @@ _Avoid_: write, input, keys, message
 Text that arrives in a Terminal's input from another Terminal, as when a Child reports to its parent. A Message to the Caller ends a Wait.
 _Avoid_: note, report, notification, ping
 
+**Document**:
+An opaque JSON value the Core keeps by name, on this Core or on a Machine, and changes only whole: a write replaces or deletes it, and carries the Version it read. Between agents, the place for what a screen is bad at.
+_Avoid_: doc (outside a method or a tool name), file, note, blob, store
+
+**Version**:
+What a Document is at: zero when never written, moved on by every write, kept by a deletion. A write carries the Version it read, and is refused when the Document has moved on since.
+_Avoid_: revision, tag, counter, generation (a protocol generation is the Core's)
+
 **Wait**:
 Staying on a Terminal, or on the Caller's children, until it is no longer working, ends, prints given text, or a Message arrives.
 _Avoid_: poll, sleep, block, watch

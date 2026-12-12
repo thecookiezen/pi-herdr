@@ -566,4 +566,105 @@ describe("the operations", () => {
 
 		expect(requests()).toEqual([{ method: "terminal.kill", params: { terminal: "t9" } }]);
 	});
+
+	it("reads a document with the version its next write carries", async () => {
+		const plan = { steps: ["read src/x.rs"], owner: "t7" };
+		const operations = await over({ overrides: { "doc.get": { value: plan, version: 3 } } });
+
+		const report = await operations.docGet("plan");
+
+		expect(requests()).toEqual([{ method: "doc.get", params: { name: "plan" } }]);
+		expect(report.text).toBe('plan at version 3:\n{\n  "steps": [\n    "read src/x.rs"\n  ],\n  "owner": "t7"\n}');
+		expect(report.result).toEqual({ value: plan, version: 3 });
+	});
+
+	it("says of a name never written that there is no document, and which version writes it", async () => {
+		const operations = await over({ overrides: { "doc.get": { value: null, version: 0 } } });
+
+		expect((await operations.docGet("plan")).text).toBe(
+			"plan at version 0: no document, never written. A first write carries version 0.",
+		);
+	});
+
+	it("says of a deleted document that it is gone, and that its version is kept for the next write", async () => {
+		const operations = await over({ overrides: { "doc.get": { value: null, version: 4 } } });
+
+		expect((await operations.docGet("plan")).text).toBe(
+			"plan at version 4: no document, deleted. To write it again, carry version 4.",
+		);
+	});
+
+	it.each([
+		[
+			"an object",
+			{ steps: ["read src/x.rs"], owner: "t7" },
+			'{\n  "steps": [\n    "read src/x.rs"\n  ],\n  "owner": "t7"\n}',
+		],
+		["an array", ["t7", "t8"], '[\n  "t7",\n  "t8"\n]'],
+		["a string", "review src/x.rs", '"review src/x.rs"'],
+		["a number", 3, "3"],
+		["false", false, "false"],
+	])("renders a document that is %s as the JSON it is", async (_shape, value, shown) => {
+		const operations = await over({ overrides: { "doc.get": { value, version: 1 } } });
+
+		expect((await operations.docGet("plan")).text).toBe(`plan at version 1:\n${shown}`);
+	});
+
+	it("reads a document on a machine, naming it", async () => {
+		const operations = await over({ overrides: { "doc.get": { value: ["t7"], version: 2 } } });
+
+		const report = await operations.docGet("fanout", { on: "vps" });
+
+		expect(requests()).toEqual([{ method: "doc.get", params: { name: "fanout", on: "vps" } }]);
+		expect(report.text).toBe('fanout on vps at version 2:\n[\n  "t7"\n]');
+	});
+
+	it("writes a document with the version it read, and says the version its next write carries", async () => {
+		const operations = await over({ overrides: { "doc.set": { version: 4 } } });
+
+		const report = await operations.docSet("plan", { steps: ["read src/x.rs"] }, 3);
+
+		expect(requests()).toEqual([
+			{ method: "doc.set", params: { name: "plan", value: { steps: ["read src/x.rs"] }, version: 3 } },
+		]);
+		expect(report.text).toBe("Wrote plan, now at version 4: its next write carries version 4.");
+		expect(report.result).toEqual({ version: 4 });
+	});
+
+	it("deletes a document with null, and says that its version is kept for the next write", async () => {
+		const operations = await over({ overrides: { "doc.set": { version: 5 } } });
+
+		const report = await operations.docSet("plan", null, 4);
+
+		expect(requests()).toEqual([{ method: "doc.set", params: { name: "plan", value: null, version: 4 } }]);
+		expect(report.text).toBe("Deleted plan, now at version 5 with no document: to write it again, carry version 5.");
+	});
+
+	it("writes a document on a machine, naming it", async () => {
+		const operations = await over({ overrides: { "doc.set": { version: 1 } } });
+
+		const report = await operations.docSet("fanout", { parts: ["t7"] }, 0, { on: "vps" });
+
+		expect(requests()).toEqual([
+			{ method: "doc.set", params: { name: "fanout", value: { parts: ["t7"] }, version: 0, on: "vps" } },
+		]);
+		expect(report.text).toBe("Wrote fanout on vps, now at version 1: its next write carries version 1.");
+	});
+
+	it("lets a write on a version that moved on through as the refusal it is, kind and hint kept", async () => {
+		const operations = await over({
+			overrides: {
+				"doc.set": refusal(
+					"conflict",
+					'document "plan" is at version 4, not 3',
+					"read doc.get and retry with its version",
+				),
+			},
+		});
+
+		await expect(operations.docSet("plan", { steps: [] }, 3)).rejects.toMatchObject({
+			kind: "conflict",
+			hint: "read doc.get and retry with its version",
+		});
+	});
 });

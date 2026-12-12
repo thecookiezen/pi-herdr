@@ -53,11 +53,14 @@ Run `/herdr` to see the endpoint in use, the terminal Pi runs in, the core's ver
 | `herdr_send` | Pastes text into a terminal and presses Enter; with `wait`, returns once that turn ended | `terminal.send` |
 | `herdr_wait` | Waits until a terminal is no longer working, or for news from Pi's children (`children: any` or `all`) | `terminal.wait` |
 | `herdr_kill` | Ends a terminal's program, never the one Pi runs in; with `remove`, removes the finished terminal's record | `terminal.kill`, `terminal.rm` |
+| `herdr_doc_get` | Reads the JSON document kept under a name, with its version; `on` names another machine | `doc.get` |
+| `herdr_doc_set` | Writes that document whole, with the version it was read at; `value: null` deletes it | `doc.set` |
 | `herdr` | Calls any other method with `method` and `params`, and returns the raw result as JSON | any |
 
-- Every call carries the address of the terminal Pi runs in, so terminals the agent starts are children of it, end with it unless started with `outliveParent`, and report back to it.
+- Every call about a terminal carries the address of the terminal Pi runs in, so terminals the agent starts are children of it, end with it unless started with `outliveParent`, and report back to it. A document is no terminal's: its calls carry no caller.
 - A wait needs a target: one terminal, or children. A program that reports no status is working until it exits.
 - `herdr_kill` never guesses: it is always given the terminal to end, and refuses the one Pi runs in, by address or by name, as ending it would end Pi.
+- `herdr_doc_get` and `herdr_doc_set` state the version in every answer, so a compare-and-set is two calls with nothing held between them: a write on a version that has moved is refused with the core's `conflict` and hint.
 - The tools are registered whether or not a core is reachable. When none answers, they fail with the endpoint they tried and what to check.
 
 ## Putting a new Pi on the screen
@@ -72,6 +75,15 @@ Placement goes through the core alone, with the labels the app gives its own ter
 ## What a child shows
 
 A child shows what its program draws. An agent started interactively shows its own screen, so the person can watch it work and step in. One started in a one-shot print mode (`pi -p`, `claude -p`) or with its output piped or redirected to a file draws nothing: it looks empty under its parent while it works, and still reports back. So the tools tell the model to start agents interactively, with the task as the agent's argument.
+
+## Documents between agents
+
+Herdr Core keeps opaque JSON documents by name (`doc.get`, `doc.set`), on this core or on a machine, and moves a document's version on with every write. Between agents started from one Pi, that is the place for what a screen is bad at: a reviewer's findings, one document per branch; a plan for a child to follow; the parts of a fan-out as they come in. The alternatives ask more of the agents: a file needs a path and a format agreed beforehand, and a read of a child's screen gives text meant for a person.
+
+- `herdr_doc_get` reads a document with its version; `herdr_doc_set` writes it, replacing it whole, with that version. A write on a version that has moved is refused with `conflict`, so no write lands on a document it did not read, and no lock is held between the two calls. Name the document and what goes in it in each task, for the children that write to it.
+- `value: null` deletes a document and keeps its version: a name never written reads as no document at version 0, a deleted one as no document at a later version.
+- A name follows the terminal name rules, as Herdr Core states them when it refuses one: 1–32 of `a-z 0-9 - _ .`, starting with a letter or digit, not shaped like an address (`t7`). A branch goes in with a dash, as in `review-main`; `review/main` is refused.
+- A document is at most 1 MiB of JSON. Every write emits a doc event, which `hc events --doc <name>` follows.
 
 ## How it finds the core
 
@@ -88,14 +100,14 @@ Every call opens a connection of its own, writes one JSON-RPC line and reads one
 ## What the model is told
 
 - When Pi runs inside a Herdr Core terminal, one line of the system prompt says which terminal that is and names the tools.
-- `herdr_run`, `herdr_send` and `herdr_wait` carry the guidelines that matter most: start agents in the background with a name and an exact scope, interactively with the task as the agent's argument, never in a one-shot print mode or with its output piped or redirected, since such a terminal is blank while the agent works; wait with `herdr_wait`, never by sleeping or polling, one wait per call; a send's `wait` is for an agent's turn, which a program without status never has; clean up what was started; a Pi for the person to use at the same time gets a `place`, a child working for it does not.
-- Answers say what a program reported about itself, or that it never did. A read that may be missing something says so first. A send that started nothing says to read before resending, and a template's first message that was not sent says so too.
+- `herdr_run`, `herdr_send`, `herdr_wait` and `herdr_doc_set` carry the guidelines that matter most: start agents in the background with a name and an exact scope, interactively with the task as the agent's argument, never in a one-shot print mode or with its output piped or redirected, since such a terminal is blank while the agent works; wait with `herdr_wait`, never by sleeping or polling, one wait per call; a send's `wait` is for an agent's turn, which a program without status never has; clean up what was started; a Pi for the person to use at the same time gets a `place`, a child working for it does not; between agents, what a screen is bad at goes in a document, not in a file or on a screen.
+- Answers say what a program reported about itself, or that it never did. A read that may be missing something says so first. A send that started nothing says to read before resending, and a template's first message that was not sent says so too. A document's answer states its version, and says when there is no document and why.
 
 ## Security boundaries
 
 - This extension runs in the Pi process, with its permissions. Herdr Core is not a sandbox or a permission broker: anyone who can connect to it can run commands with your account. These tools give the model that reach, through Pi's ordinary tool-call flow, and nothing here sandboxes it.
 - A blocked program is one that needs a person. Sends to it are refused by Herdr Core unless `force` is set; use that only to answer a dialog, never to bypass a permission decision.
-- A read returns what a program drew, which may include secrets. A raw `herdr` call reaches every method the core answers, on every machine it knows.
+- A read returns what a program drew, which may include secrets. A raw `herdr` call reaches every method the core answers, on every machine it knows. A document is the core's, not this Pi's or its children's: anyone who can reach the core reads and writes any of them by name, whatever an agent put in it.
 
 This package is maintained independently by thecookiezen and is not an official Herdr project. Herdr Core calls its API a preview (protocol generation 1); `src/protocol.ts` mirrors its OpenRPC document as of herdr-core 0.1.23.
 
@@ -128,7 +140,7 @@ pi-herdr/
 │   ├── operations.test.ts   # Each operation's call and rendering over a scripted core, placement included
 │   ├── tools.test.ts        # Pi wiring: the tools, the raw tool, /herdr, and the system prompt
 │   ├── core-fixture.ts      # The scripted core on a real socket, shared by the suites
-│   ├── sample.ts            # Terminal records as Herdr Core sends them, and the script that answers them
+│   ├── sample.ts            # Terminal records and a document as Herdr Core sends them, and the script that answers them
 │   └── package.test.mjs     # Compiled export and real Pi loader tests
 ├── GLOSSARY.md              # The language of this extension
 ├── docs/adr/                # Decisions worth keeping

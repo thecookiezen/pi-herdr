@@ -18,7 +18,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { AbortedError, createCore } from "../src/core.ts";
 import { createExtension } from "../src/index.ts";
 import { lines, listen, refusal, type Script, type ScriptedCore, startCore } from "./core-fixture.ts";
-import { CALLER, review, script, shell, WINDOW_LABELS } from "./sample.ts";
+import { CALLER, findings, review, script, shell, WINDOW_LABELS } from "./sample.ts";
 
 describe("Herdr tools and Pi wiring", () => {
 	let scripted: ScriptedCore;
@@ -88,6 +88,8 @@ describe("Herdr tools and Pi wiring", () => {
 
 		expect([...tools.keys()].sort()).toEqual([
 			"herdr",
+			"herdr_doc_get",
+			"herdr_doc_set",
 			"herdr_get",
 			"herdr_kill",
 			"herdr_list",
@@ -249,6 +251,79 @@ describe("Herdr tools and Pi wiring", () => {
 		expect(requests()).toEqual([]);
 	});
 
+	it.each([
+		["herdr_doc_get", "doc.get", { name: "review-main" }],
+		["herdr_doc_get", "doc.get", { name: "review-main", on: "vps" }],
+		["herdr_doc_set", "doc.set", { name: "review-main", value: { findings: [] }, version: 2 }],
+		["herdr_doc_set", "doc.set", { name: "review-main", value: null, version: 2, on: "vps" }],
+	])("sends %s to %s as it is, with no caller attached: a document is no terminal's", async (tool, method, params) => {
+		load(await core());
+
+		await execute(tool, params);
+
+		expect(requests()).toEqual([{ method, params }]);
+	});
+
+	it("returns to the model a document with its version, and the version a write left it at", async () => {
+		load(await core());
+
+		const read = await execute("herdr_doc_get", { name: "review-main" });
+		const written = await execute("herdr_doc_set", { name: "review-main", value: { findings: [] }, version: 2 });
+		const absent = await execute("herdr_doc_get", { name: "plan" });
+
+		expect(text(read)).toBe(
+			'review-main at version 2:\n{\n  "branch": "main",\n  "findings": [\n    "src/x.rs:12: borrows twice"\n  ]\n}',
+		);
+		expect(read.details).toEqual(findings);
+		expect(text(written)).toBe("Wrote review-main, now at version 3: its next write carries version 3.");
+		expect(written.details).toEqual({ version: 3 });
+		expect(text(absent)).toBe("plan at version 0: no document, never written. A first write carries version 0.");
+	});
+
+	it("has a write carry the version it read, and a value of any JSON", async () => {
+		load(await core());
+
+		const write = tool("herdr_doc_set").parameters as unknown as {
+			required: string[];
+			properties: Record<string, Record<string, unknown>>;
+		};
+		const read = tool("herdr_doc_get").parameters as unknown as typeof write;
+
+		expect(write.required).toEqual(["name", "value", "version"]);
+		expect(write.properties.value.type).toBeUndefined();
+		expect(write.properties.version).toMatchObject({ type: "integer", minimum: 0 });
+		expect(read.required).toEqual(["name"]);
+	});
+
+	it("tells the model of a write on a version that moved on, with the kind and hint the core gave", async () => {
+		load(
+			await core({
+				"doc.set": refusal(
+					"conflict",
+					'document "review-main" is at version 3, not 2',
+					"read doc.get and retry with its version",
+				),
+			}),
+		);
+
+		await expect(execute("herdr_doc_set", { name: "review-main", value: null, version: 2 })).rejects.toMatchObject({
+			name: "CoreError",
+			kind: "conflict",
+			message:
+				'Herdr Core answered with conflict: document "review-main" is at version 3, not 2 (read doc.get and retry with its version)',
+		});
+	});
+
+	it("tells the model what a document is for, between agents", async () => {
+		load(await core());
+
+		const told = [tool("herdr_doc_set").promptGuidelines ?? []].join(" ");
+
+		expect(told).toMatch(/herdr_doc_set/);
+		expect(told).toMatch(/herdr_doc_get/);
+		expect(told).toMatch(/a read of a child's screen gives text meant for a person/);
+	});
+
 	it("tells the model what a refusal said, with its kind and hint", async () => {
 		load(await core({ "terminal.get": refusal("not_found", "no terminal t9", "hc ls lists the live terminals") }));
 
@@ -292,7 +367,7 @@ describe("Herdr tools and Pi wiring", () => {
 		);
 
 		expect(result?.systemPrompt).toBe(
-			"You are Pi.\n\nThis Pi runs inside Herdr Core, as terminal t3. Start, talk to and wait for other programs and agents with the herdr_run, herdr_send, herdr_wait, herdr_read and herdr_list tools: they reach Herdr Core from the host, where the shell may be sandboxed and lack the hc command. To open another Pi on screen, herdr_run with argv pi and place split, beside this one in its tab; with place tab, in a new tab.",
+			"You are Pi.\n\nThis Pi runs inside Herdr Core, as terminal t3. Start, talk to and wait for other programs and agents with the herdr_run, herdr_send, herdr_wait, herdr_read and herdr_list tools, and pass documents between agents with herdr_doc_get and herdr_doc_set: they reach Herdr Core from the host, where the shell may be sandboxed and lack the hc command. To open another Pi on screen, herdr_run with argv pi and place split, beside this one in its tab; with place tab, in a new tab.",
 		);
 	});
 
