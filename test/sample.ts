@@ -131,6 +131,11 @@ export function script(overrides: Script = {}): Script {
 		// As the core answers: a name it keeps nothing under reads as version 0, and a write answers with the version it moved the document to.
 		"doc.get": (params) => (params.name === "review-main" ? findings : { value: null, version: 0 }),
 		"doc.set": { version: findings.version + 1 },
+		"events.subscribe": (params) => ({
+			channel: null,
+			seq: 1,
+			terminals: params.children_of ? [review, build] : [shell, review, build],
+		}),
 		...overrides,
 	};
 }

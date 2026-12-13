@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Pi's footer shows the Caller's live children via `ctx.ui.setStatus`, refreshed from `terminal.list` on `session_start` and `turn_end` and cleared when none remain. Blocked children come first and stand out in the theme's warning color; nothing is drawn when `ctx.hasUI` is false or outside a Herdr Core terminal.
+- `Core.events` subscribes to Herdr Core's `events.subscribe` stream on a dedicated plain-mode connection, returning the initial snapshot and yielding `event`, `heartbeat`, and `missed` notifications with the same `CoreError`, `UnreachableError`, and `AbortedError` handling as `Core.call`.
+- Inside a Herdr Core terminal, the extension holds one `events.subscribe({ children_of })` subscription for the session: when a Child becomes `blocked`, `error`, `finished`, or `lost`, Pi injects one line naming the Child's Address and Status via `pi.sendMessage` (`triggerTurn: true`, `deliverAs: "steer"`), starting a turn on its own so the model can end its turn instead of waiting. On disconnect, restart, or missed heartbeats it reconnects with backoff, diffs the new snapshot against what it had, and shuts down cleanly on `session_shutdown`.
+- Pi's footer now updates live from that held child event stream (re-rendering elapsed durations on `turn_end` without querying `terminal.list` on every turn) and clears quietly when no live children remain or the Core disconnects; Blocked children still come first in the theme's warning color, and nothing is drawn when `ctx.hasUI` is false or outside a Herdr Core terminal.
 
 ## 0.1.2
 

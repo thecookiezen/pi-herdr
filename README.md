@@ -76,7 +76,10 @@ Placement goes through the core alone, with the labels the app gives its own ter
 
 A child shows what its program draws. An agent started interactively shows its own screen, so the person can watch it work and step in. One started in a one-shot print mode (`pi -p`, `claude -p`) or with its output piped or redirected to a file draws nothing: it looks empty under its parent while it works, and still reports back. So the tools tell the model to start agents interactively, with the task as the agent's argument.
 
-When Pi runs inside a Herdr Core terminal with UI enabled, Pi's footer also shows its live children (`t10 tests blocked · t9 review working 2m`), refreshed from `terminal.list` on `session_start` and `turn_end`, and cleared when none remain. Blocked children come first and are highlighted so a child that needs a person stands out without opening the agents list; nothing is drawn when `ctx.hasUI` is false or outside a Herdr Core terminal.
+When Pi runs inside a Herdr Core terminal, the extension holds one `events.subscribe` connection (`children_of` set to the Caller) for the session:
+
+- When a child transitions to `blocked`, `error`, `finished`, or `lost` (a kept child whose program died), Pi injects one line naming the child's address and status (`pi.sendMessage` with `triggerTurn: true` and `deliverAs: "steer"`), starting a turn on its own so the model can end its turn instead of waiting. `herdr_wait` stays for when the model has nothing else to do. Messages sent by a child (`terminal.send`) continue to arrive through Herdr Core's terminal input delivery, as Herdr Core 0.1.23 emits no `message` event on `events.subscribe`.
+- When UI is enabled (`ctx.hasUI`), Pi's footer shows its live children (`t10 tests blocked · t9 review working 2m`), updated live as events arrive, refreshed on `turn_end` for elapsed durations without another request, and cleared when none remain or while disconnected. Blocked children come first and are highlighted so a child that needs a person stands out without opening the agents list; nothing is drawn when `ctx.hasUI` is false or outside a Herdr Core terminal (headless sessions inside Herdr Core still subscribe for wakes).
 
 ## Documents between agents
 
@@ -97,7 +100,7 @@ Herdr Core derives its endpoint from a session name and a runtime directory, and
 
 The terminal Pi runs in is `HC_TERMINAL_ID`, trusted only when it belongs to the core being addressed: an address means nothing to another core. The `socket` setting in Herdr Core's `config.toml` is not read; set `HC_SOCKET` to point elsewhere.
 
-Every call opens a connection of its own, writes one JSON-RPC line and reads one line back, as the `hc` CLI does. Nothing is held between calls, so a core that restarts or updates is met again on the next call.
+Every `call` opens a connection of its own, writes one JSON-RPC line and reads one line back, as the `hc` CLI does. For child events, `Core.events` holds one dedicated plain-mode `events.subscribe` connection for the session (see [docs/adr/0003-subscribe-to-child-events-in-plain-mode.md](docs/adr/0003-subscribe-to-child-events-in-plain-mode.md)): it detects disconnects and missed heartbeats, reconnects with backoff, diffs each fresh snapshot against what it had before, and tears down cleanly on `session_shutdown`.
 
 ## What the model is told
 
@@ -131,18 +134,20 @@ npm pack --dry-run --ignore-scripts
 pi-herdr/
 ├── package.json             # Pi manifest, peer dependencies, build scripts
 ├── src/
-│   ├── index.ts             # Pi wiring: the tools, the raw tool, /herdr, the prompt line, and the footer status
+│   ├── index.ts             # Pi wiring: the tools, the raw tool, /herdr, the prompt line, live footer and child wakes
 │   ├── operations.ts        # What an agent does with Herdr Core: one call each, with the caller, rendered for the model
 │   ├── children.ts          # The Caller's live children, formatted into one line for Pi's footer
-│   ├── core.ts              # The Core client: one JSON-RPC call per connection; refusals, unreachable cores, aborts
+│   ├── watch.ts             # Held child event watcher: snapshot tracking, missed/reconnect diffing, wake lines, heartbeats
+│   ├── core.ts              # The Core client: JSON-RPC calls and plain-mode events.subscribe; refusals, unreachable, aborts
 │   ├── endpoint.ts          # Where the core listens, and which terminal Pi runs in, from the environment
 │   └── protocol.ts          # Herdr Core's wire vocabulary, mirrored from its OpenRPC document
 ├── test/
 │   ├── endpoint.test.ts     # Endpoint and caller discovery from supplied environments
-│   ├── core.test.ts         # The client against real sockets: framing, refusals, failures, aborts
+│   ├── core.test.ts         # The client against real sockets: calls, event subscriptions, refusals, failures, aborts
 │   ├── operations.test.ts   # Each operation's call and rendering over a scripted core, placement included
 │   ├── children.test.ts     # Filtering, ordering, styling and formatting of the Caller's live children for the footer
-│   ├── tools.test.ts        # Pi wiring: the tools, the raw tool, /herdr, the footer status, and the system prompt
+│   ├── watch.test.ts        # Child watcher: event application, missed/seq filtering, reconnect diffing, heartbeats, stop
+│   ├── tools.test.ts        # Pi wiring: the tools, the raw tool, /herdr, child wakes, live footer, and the system prompt
 │   ├── core-fixture.ts      # The scripted core on a real socket, shared by the suites
 │   ├── sample.ts            # Terminal records and a document as Herdr Core sends them, and the script that answers them
 │   └── package.test.mjs     # Compiled export and real Pi loader tests

@@ -52,6 +52,8 @@ export type Terminal = {
 	address: Address;
 	/** Unique among the live terminals when set. */
 	name?: string | null;
+	/** The program's process id while running; absent when finished or lost. */
+	pid?: number | null;
 	/** The program and its arguments as it was started; for a template, the agent it starts. */
 	argv: string[];
 	/** The folder the program started in. */
@@ -251,6 +253,81 @@ export type DocSetParams = DocParams & {
 	version: number;
 };
 
+/** Filter parameters for `events.subscribe`. Naming anything narrows what the subscription hears. */
+export type SubscribeParams = {
+	/** Only this terminal. */
+	terminal?: Address | null;
+	/** Only children of this terminal. */
+	children_of?: Address | null;
+	/** Only terminals carrying all of these labels. */
+	labels?: Record<string, string>;
+	/** Documents by name; a name ending in `*` is a prefix. */
+	docs?: string[];
+};
+
+/** Initial snapshot answered by `events.subscribe`, before notifications follow. */
+export type SubscribeResult = {
+	/** Events after this sequence follow. After a `missed` snapshot, ignore events whose seq is not above it. */
+	seq: number;
+	/** Matching terminals here and on connected machines (`machine/t7`). */
+	terminals: Terminal[];
+	/** Framed mode: the channel events arrive on; plain mode: null. */
+	channel?: number | null;
+};
+
+/** Fact-change payloads carried in `event` notifications, keyed by `type`. */
+export type EventData = {
+	created: Terminal;
+	restarted: Terminal;
+	lost: {
+		reason?: string | null;
+		exit_code?: number | null;
+		signal?: number | null;
+		finished_ms?: number | null;
+	};
+	finished: {
+		reason?: string | null;
+		exit_code?: number | null;
+		signal?: number | null;
+		finished_ms?: number | null;
+	};
+	removed: Record<string, never>;
+	keep: { keep: boolean };
+	status: {
+		status: Status | null;
+		records?: Record<string, Status>;
+		reported?: boolean;
+		status_ms?: number | null;
+	};
+	turn: { turn: number; state?: string | null };
+	title: { title: string };
+	labels: { labels: Record<string, string>; record?: Terminal };
+	size: { cols: number; rows: number };
+	foreground: Foreground | null;
+	doc: { name: string; version: number };
+};
+
+export type TerminalEvent =
+	| { seq: number; type: "created"; terminal: Address; data: EventData["created"] }
+	| { seq: number; type: "restarted"; terminal: Address; data: EventData["restarted"] }
+	| { seq: number; type: "lost"; terminal: Address; data: EventData["lost"] }
+	| { seq: number; type: "finished"; terminal: Address; data: EventData["finished"] }
+	| { seq: number; type: "removed"; terminal: Address; data: EventData["removed"] }
+	| { seq: number; type: "keep"; terminal: Address; data: EventData["keep"] }
+	| { seq: number; type: "status"; terminal: Address; data: EventData["status"] }
+	| { seq: number; type: "turn"; terminal: Address; data: EventData["turn"] }
+	| { seq: number; type: "title"; terminal: Address; data: EventData["title"] }
+	| { seq: number; type: "labels"; terminal: Address; data: EventData["labels"] }
+	| { seq: number; type: "size"; terminal: Address; data: EventData["size"] }
+	| { seq: number; type: "foreground"; terminal: Address; data: EventData["foreground"] }
+	| { seq: number; type: "doc"; machine?: string; data: EventData["doc"] };
+
+/** A JSON-RPC notification arriving on a subscribed connection after its snapshot. */
+export type EventNotification =
+	| { method: "event"; params: TerminalEvent }
+	| { method: "heartbeat"; params: { seq: number } }
+	| { method: "missed"; params: { seq: number; terminals: Terminal[] } };
+
 export type Calls = {
 	hello: { params: { framed?: boolean }; result: HelloResult };
 	"terminal.list": { params: { all?: boolean }; result: ListResult };
@@ -263,6 +340,7 @@ export type Calls = {
 	"terminal.rm": { params: Targeted; result: RemoveResult };
 	"doc.get": { params: DocParams; result: DocGetResult };
 	"doc.set": { params: DocSetParams; result: DocSetResult };
+	"events.subscribe": { params: SubscribeParams; result: SubscribeResult };
 };
 
 /** A method this extension calls with typed parameters. Any other method is a plain string. */

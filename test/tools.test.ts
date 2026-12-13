@@ -17,30 +17,47 @@ import type {
 import { afterEach, describe, expect, it } from "vitest";
 import { AbortedError, createCore } from "../src/core.ts";
 import { createExtension } from "../src/index.ts";
-import { lines, listen, refusal, type Script, type ScriptedCore, startCore } from "./core-fixture.ts";
-import { CALLER, findings, review, script, shell, WINDOW_LABELS } from "./sample.ts";
+import {
+	type Listener,
+	lines,
+	listen,
+	refusal,
+	type Script,
+	type ScriptedCore,
+	startCore,
+	waitUntil,
+	withEndpoint,
+} from "./core-fixture.ts";
+import { build, CALLER, findings, review, script, shell, WINDOW_LABELS } from "./sample.ts";
 
 describe("Herdr tools and Pi wiring", () => {
 	let scripted: ScriptedCore;
+	const open: Listener[] = [];
 	let tools: Map<string, ToolDefinition>;
 	let commands: Map<string, Omit<RegisteredCommand, "name" | "sourceInfo">>;
 	let beforeAgentStart: ExtensionHandler<BeforeAgentStartEvent, BeforeAgentStartEventResult>;
 	let handlers: Map<string, (event: unknown, ctx: ExtensionContext) => unknown>;
 	let notified: Array<{ text: string; level: string | undefined }>;
 	let statuses: Array<{ key: string; text: string | undefined }>;
+	let sentMessages: Array<{
+		message: { customType: string; content: unknown; display: boolean; details?: unknown };
+		options?: { triggerTurn?: boolean; deliverAs?: string };
+	}>;
 
 	async function core(overrides: Script = {}): Promise<ScriptedCore> {
 		scripted = await startCore(script(overrides));
+		open.push(scripted);
 		return scripted;
 	}
 
 	/** Loads the extension for Pi running in `caller`, or in no terminal at all for null. */
-	function load(core: ScriptedCore, caller: string | null = CALLER) {
+	function load(core: Listener, caller: string | null = CALLER) {
 		tools = new Map();
 		commands = new Map();
 		handlers = new Map();
 		notified = [];
 		statuses = [];
+		sentMessages = [];
 		createExtension({
 			resolveEndpoint: () => core.endpoint,
 			resolveCaller: () => (caller === null ? undefined : caller),
@@ -51,6 +68,12 @@ describe("Herdr tools and Pi wiring", () => {
 			},
 			registerCommand: (name: string, options: Omit<RegisteredCommand, "name" | "sourceInfo">) => {
 				commands.set(name, options);
+			},
+			sendMessage: (
+				message: { customType: string; content: unknown; display: boolean; details?: unknown },
+				options?: { triggerTurn?: boolean; deliverAs?: string },
+			) => {
+				sentMessages.push({ message, options });
 			},
 			on: (event: string, handler: unknown) => {
 				// The registration name decides the handler's event and result types.
@@ -64,7 +87,8 @@ describe("Herdr tools and Pi wiring", () => {
 	}
 
 	afterEach(async () => {
-		await scripted?.close();
+		if (handlers?.has("session_shutdown")) await emit("session_shutdown");
+		for (const listener of open.splice(0)) await listener.close();
 	});
 
 	const tool = (name: string): ToolDefinition => {
@@ -365,8 +389,8 @@ describe("Herdr tools and Pi wiring", () => {
 	});
 
 	it("drops a waiting call when Pi aborts it", async () => {
-		const silent = { ...(await listen((socket) => lines(socket, () => {}))), requests: [] };
-		scripted = silent;
+		const silent = await listen((socket) => lines(socket, () => {}));
+		open.push(silent);
 		load(silent);
 		const controller = new AbortController();
 
@@ -376,7 +400,7 @@ describe("Herdr tools and Pi wiring", () => {
 		await expect(call).rejects.toBeInstanceOf(AbortedError);
 	});
 
-	it("names the terminal Pi runs in, in the system prompt", async () => {
+	it("names the terminal Pi runs in, and explains child wakes vs herdr_wait, in the system prompt", async () => {
 		load(await core());
 
 		const result = await beforeAgentStart(
@@ -385,7 +409,7 @@ describe("Herdr tools and Pi wiring", () => {
 		);
 
 		expect(result?.systemPrompt).toBe(
-			"You are Pi.\n\nThis Pi runs inside Herdr Core, as terminal t3. Start, talk to and wait for other programs and agents with the herdr_run, herdr_send, herdr_wait, herdr_read and herdr_list tools, and pass documents between agents with herdr_doc_get and herdr_doc_set: they reach Herdr Core from the host, where the shell may be sandboxed and lack the hc command. To open another Pi on screen, herdr_run with argv pi and place split, beside this one in its tab; with place tab, in a new tab.",
+			"You are Pi.\n\nThis Pi runs inside Herdr Core, as terminal t3. Start, talk to and wait for other programs and agents with the herdr_run, herdr_send, herdr_wait, herdr_read and herdr_list tools, and pass documents between agents with herdr_doc_get and herdr_doc_set: they reach Herdr Core from the host, where the shell may be sandboxed and lack the hc command. When a child blocks, hits an error, finishes or loses its program, a turn starts for you on its own so you can end your turn instead of waiting; herdr_wait stays for when you have nothing else to do. To open another Pi on screen, herdr_run with argv pi and place split, beside this one in its tab; with place tab, in a new tab.",
 		);
 	});
 
@@ -459,54 +483,87 @@ describe("Herdr tools and Pi wiring", () => {
 		expect(requests()).toEqual([]);
 	});
 
-	it("shows the Caller's live children in Pi's footer on turn_end and clears it when none remain", async () => {
+	it("populates the footer on session_start, updates live as child events arrive, refreshes on turn_end without polling, and clears when none remain", async () => {
 		const blocked = {
 			...review,
 			address: "t10",
 			name: "tests",
 			status: { state: "blocked", kind: "permission" },
 		};
-		let terminals = [shell, review, blocked];
-		load(
-			await core({
-				"terminal.list": () => ({ terminals, machines: [], hidden_finished: 0 }),
-			}),
-		);
+		const up = await core({
+			"events.subscribe": { channel: null, seq: 1, terminals: [review] },
+		});
+		load(up);
 
-		await emit("turn_end");
-		terminals = [shell];
-		await emit("turn_end");
+		emit("session_start");
+		await waitUntil(() => statuses.length === 1);
 
-		expect(requests()).toEqual([
-			{ method: "terminal.list", params: {} },
-			{ method: "terminal.list", params: {} },
-		]);
+		// A new Blocked child arrives -> footer updates live with Blocked first and highlighted.
+		up.push({ method: "event", params: { seq: 2, type: "created", terminal: "t10", data: blocked } });
+		await waitUntil(() => statuses.length === 2);
+
+		// turn_end re-renders elapsed durations from the held snapshot without sending another Request.
+		emit("turn_end");
+
+		// Both children finish -> footer clears.
+		up.push({
+			method: "event",
+			params: {
+				seq: 3,
+				type: "finished",
+				terminal: "t10",
+				data: { reason: "exited", exit_code: 0, signal: null, finished_ms: 1 },
+			},
+		});
+		up.push({
+			method: "event",
+			params: {
+				seq: 4,
+				type: "finished",
+				terminal: "t7",
+				data: { reason: "exited", exit_code: 0, signal: null, finished_ms: 2 },
+			},
+		});
+		await waitUntil(() => statuses.length === 5);
+
+		expect(requests()).toEqual([{ method: "events.subscribe", params: { children_of: CALLER } }]);
 		expect(statuses).toEqual([
+			{ key: "herdr", text: expect.stringMatching(/^t7 review working \S+$/) },
 			{
 				key: "herdr",
 				text: expect.stringMatching(/^\[warning\]t10 tests blocked\[\/warning\] · t7 review working \S+$/),
 			},
+			{
+				key: "herdr",
+				text: expect.stringMatching(/^\[warning\]t10 tests blocked\[\/warning\] · t7 review working \S+$/),
+			},
+			{ key: "herdr", text: expect.stringMatching(/^t7 review working \S+$/) },
 			{ key: "herdr", text: undefined },
 		]);
 	});
 
-	it("populates the footer on session_start so existing children appear before the first turn", async () => {
-		load(await core());
+	it("draws nothing in the footer when ctx.hasUI is false, while still waking Pi on child events", async () => {
+		const up = await core({
+			"events.subscribe": { channel: null, seq: 1, terminals: [review] },
+		});
+		load(up);
 
-		await emit("session_start");
+		emit("session_start", uiContext(false));
+		await up.waitForSubscriber();
+		up.push({
+			method: "event",
+			params: {
+				seq: 2,
+				type: "status",
+				terminal: "t7",
+				data: { status: { state: "error", msg: "crash" }, status_ms: 1000 },
+			},
+		});
+		await waitUntil(() => sentMessages.length === 1);
+		emit("turn_end", uiContext(false));
 
-		expect(requests()).toEqual([{ method: "terminal.list", params: {} }]);
-		expect(statuses).toEqual([{ key: "herdr", text: expect.stringMatching(/^t7 review working \S+$/) }]);
-	});
-
-	it("draws nothing and sends no Request when ctx.hasUI is false", async () => {
-		load(await core());
-
-		await emit("session_start", uiContext(false));
-		await emit("turn_end", uiContext(false));
-
-		expect(requests()).toEqual([]);
 		expect(statuses).toEqual([]);
+		expect(sentMessages[0]?.message.content).toBe('t7 "review" · error: crash');
 	});
 
 	it("draws nothing and sends no Request outside a Herdr Core terminal", async () => {
@@ -519,13 +576,16 @@ describe("Herdr tools and Pi wiring", () => {
 		expect(statuses).toEqual([]);
 	});
 
-	it("clears the footer quietly when the Core is unreachable, without failing the turn", async () => {
-		const up = await core();
+	it("clears the footer quietly when the Core drops, without failing the session", async () => {
+		const up = await core({
+			"events.subscribe": { channel: null, seq: 1, terminals: [review] },
+		});
 		load(up);
-		await emit("session_start");
-		await up.close();
+		emit("session_start");
+		await waitUntil(() => statuses.length === 1);
 
-		await expect(emit("turn_end")).resolves.toBeUndefined();
+		await up.close();
+		await waitUntil(() => statuses.length === 2);
 
 		expect(statuses).toEqual([
 			{ key: "herdr", text: expect.stringMatching(/^t7 review working \S+$/) },
@@ -533,41 +593,123 @@ describe("Herdr tools and Pi wiring", () => {
 		]);
 	});
 
-	it("drops an in-flight footer refresh when superseded or on session_shutdown", async () => {
-		const arrived = new Map<number, () => void>();
-		const waitFor = (id: number) =>
-			new Promise<void>((resolve) => {
-				arrived.set(id, resolve);
-			});
-		const slow = await listen((socket) => {
-			lines(socket, (line) => {
-				const request = JSON.parse(line) as { id: number };
-				arrived.get(request.id)?.();
-				// Answer only the second refresh; leave the first and third hanging until aborted.
-				if (request.id === 2) {
-					socket.write(
-						`${JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { terminals: [shell, review], machines: [], hidden_finished: 0 } })}\n`,
-					);
-				}
-			});
+	it("reconnects after a Core restart and wakes Pi for child changes missed while down", async () => {
+		await withEndpoint(async (endpoint) => {
+			let first: ScriptedCore | undefined;
+			let second: ScriptedCore | undefined;
+			try {
+				first = await startCore(
+					script({ "events.subscribe": { channel: null, seq: 10, terminals: [review, build] } }),
+					endpoint,
+				);
+				load(first);
+				emit("session_start");
+				await waitUntil(() => statuses.length === 1);
+
+				await first.close();
+				first = undefined;
+				await waitUntil(() => statuses.at(-1)?.text === undefined);
+
+				const blocked = { ...review, status: { state: "blocked", kind: "question" }, status_ms: 5000 };
+				second = await startCore(
+					script({ "events.subscribe": { channel: null, seq: 1, terminals: [blocked, build] } }),
+					endpoint,
+				);
+				await waitUntil(() => sentMessages.length === 1);
+
+				expect(sentMessages).toEqual([
+					{
+						message: {
+							customType: "herdr-child",
+							content: 't7 "review" · blocked (question)',
+							display: true,
+							details: expect.objectContaining({ address: "t7", reason: "blocked" }),
+						},
+						options: { triggerTurn: true, deliverAs: "steer" },
+					},
+				]);
+				expect(statuses.at(-1)).toEqual({
+					key: "herdr",
+					text: "[warning]t7 review blocked[/warning]",
+				});
+			} finally {
+				await emit("session_shutdown");
+				await first?.close();
+				await second?.close();
+			}
 		});
-		scripted = { ...slow, requests: [] };
-		load(scripted);
+	});
 
-		const firstSent = waitFor(1);
-		const stale = emit("session_start");
-		await firstSent;
-		const fresh = emit("turn_end");
-		await Promise.all([stale, fresh]);
+	it("drops the held event connection on session_shutdown and emits nothing afterward", async () => {
+		const up = await core({
+			"events.subscribe": { channel: null, seq: 1, terminals: [review] },
+		});
+		load(up);
 
-		expect(statuses).toEqual([{ key: "herdr", text: expect.stringMatching(/^t7 review working \S+$/) }]);
+		emit("session_start");
+		await up.waitForSubscriber(1);
+		await waitUntil(() => statuses.length === 1);
 
-		// Start another hanging refresh, then shut the session down: it settles quietly and leaves the footer alone.
-		const thirdSent = waitFor(3);
-		const duringShutdown = emit("turn_end");
-		await thirdSent;
+		// A second session_start replaces the previous watcher cleanly.
+		emit("session_start");
+		await up.waitForSubscriber(2);
+		await waitUntil(() => up.activeSubscribers() === 1);
+
 		await emit("session_shutdown");
-		await expect(duringShutdown).resolves.toBeUndefined();
-		expect(statuses).toHaveLength(1);
+		await waitUntil(() => up.activeSubscribers() === 0);
+
+		expect(sentMessages).toEqual([]);
+	});
+
+	it("wakes Pi with a single steer line when a Child blocks, errors, finishes, or is lost", async () => {
+		const up = await core({
+			"events.subscribe": { channel: null, seq: 1, terminals: [review, build] },
+		});
+		load(up);
+
+		await emit("session_start");
+		await up.waitForSubscriber();
+
+		up.push({
+			method: "event",
+			params: {
+				seq: 2,
+				type: "status",
+				terminal: "t7",
+				data: { status: { state: "blocked", kind: "permission" }, reported: true, status_ms: 1000 },
+			},
+		});
+		up.push({
+			method: "event",
+			params: {
+				seq: 3,
+				type: "finished",
+				terminal: "t7",
+				data: { reason: "exited", exit_code: 0, signal: null, finished_ms: 2000 },
+			},
+		});
+
+		await waitUntil(() => sentMessages.length === 2);
+
+		expect(sentMessages).toEqual([
+			{
+				message: {
+					customType: "herdr-child",
+					content: 't7 "review" · blocked (permission)',
+					display: true,
+					details: expect.objectContaining({ address: "t7", reason: "blocked" }),
+				},
+				options: { triggerTurn: true, deliverAs: "steer" },
+			},
+			{
+				message: {
+					customType: "herdr-child",
+					content: 't7 "review" · finished (code 0)',
+					display: true,
+					details: expect.objectContaining({ address: "t7", reason: "finished" }),
+				},
+				options: { triggerTurn: true, deliverAs: "steer" },
+			},
+		]);
 	});
 });

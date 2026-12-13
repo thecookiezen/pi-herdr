@@ -1,11 +1,13 @@
 /**
  * The Pi wiring: Herdr Core's operations as tools, the raw `herdr` tool for every other method, the /herdr command,
- * the prompt line that tells the model which terminal it runs in, and the footer line showing the Caller's live
- * children. The Core's protocol is protocol.ts, reached through core.ts; the endpoint and the caller come from
- * endpoint.ts; what an agent can do is operations.ts; how live children read in the footer is children.ts.
+ * the prompt line that tells the model which terminal it runs in, the live footer showing the Caller's live children,
+ * and automatic turns when a Child blocks, errors, finishes or loses its program. The Core's protocol is protocol.ts,
+ * reached through core.ts; the endpoint and the caller come from endpoint.ts; what an agent can do is operations.ts;
+ * how live children read in the footer is children.ts; the held event subscription and wake logic live in watch.ts.
  */
 
 import type {
+	ExtensionAPI,
 	ExtensionCommandContext,
 	ExtensionContext,
 	ExtensionFactory,
@@ -15,7 +17,7 @@ import type {
 import { type Static, Type } from "typebox";
 
 import { childrenLine } from "./children.ts";
-import { AbortedError, type Core, createCore } from "./core.ts";
+import { type Core, createCore } from "./core.ts";
 import { type Endpoint, type Environment, localHost, resolveCaller, resolveEndpoint } from "./endpoint.ts";
 import {
 	createOperations,
@@ -26,7 +28,8 @@ import {
 	type WaitOptions,
 	type WaitTarget,
 } from "./operations.ts";
-import type { Address, HelloResult, Json, Params } from "./protocol.ts";
+import type { Address, HelloResult, Json, Params, Terminal } from "./protocol.ts";
+import { type ChildWatcher, watchChildren } from "./watch.ts";
 
 export type ExtensionDependencies = {
 	resolveEndpoint: (env: Environment) => Endpoint;
@@ -187,6 +190,7 @@ function situated(caller: Address): string {
 		`This Pi runs inside Herdr Core, as terminal ${caller}.`,
 		"Start, talk to and wait for other programs and agents with the herdr_run, herdr_send, herdr_wait, herdr_read and herdr_list tools, and pass documents between agents with herdr_doc_get and herdr_doc_set:",
 		"they reach Herdr Core from the host, where the shell may be sandboxed and lack the hc command.",
+		"When a child blocks, hits an error, finishes or loses its program, a turn starts for you on its own so you can end your turn instead of waiting; herdr_wait stays for when you have nothing else to do.",
 		"To open another Pi on screen, herdr_run with argv pi and place split, beside this one in its tab; with place tab, in a new tab.",
 	].join(" ");
 }
@@ -455,37 +459,65 @@ function herdrCommand(context: {
 }
 
 const FOOTER_KEY = "herdr";
+const WAKE_TYPE = "herdr-child";
 
-function footerRefresher(core: Core, caller: Address | undefined) {
-	let inflight: AbortController | undefined;
+function sessionMonitor(core: Core, caller: Address | undefined, pi: ExtensionAPI) {
+	let watcher: ChildWatcher | undefined;
+	let uiCtx: ExtensionContext | undefined;
+	let latest: readonly Terminal[] | undefined;
 
-	const stop = () => {
-		inflight?.abort();
-		inflight = undefined;
-	};
-
-	const refresh = async (ctx: ExtensionContext): Promise<void> => {
+	const render = (ctx: ExtensionContext, terminals: readonly Terminal[] | undefined) => {
 		if (!caller || !ctx.hasUI) return;
-		inflight?.abort();
-		const controller = new AbortController();
-		inflight = controller;
-		try {
-			const listed = await core.call("terminal.list", {}, controller.signal);
-			if (inflight !== controller) return;
-			inflight = undefined;
-			const line = childrenLine(listed.terminals, caller, {
-				style: (tone, text) => ctx.ui.theme.fg(tone, text),
-			});
-			ctx.ui.setStatus(FOOTER_KEY, line);
-		} catch (error) {
-			if (inflight !== controller) return;
-			inflight = undefined;
-			if (error instanceof AbortedError) return;
-			ctx.ui.setStatus(FOOTER_KEY, undefined);
-		}
+		const line = terminals
+			? childrenLine(terminals, caller, {
+					style: (tone, text) => ctx.ui.theme.fg(tone, text),
+				})
+			: undefined;
+		ctx.ui.setStatus(FOOTER_KEY, line);
 	};
 
-	return { refresh, stop };
+	const start = (ctx: ExtensionContext) => {
+		if (!caller) return;
+		const previous = watcher;
+		watcher = undefined;
+		void previous?.stop();
+		uiCtx = ctx;
+		latest = undefined;
+		watcher = watchChildren({
+			core,
+			caller,
+			onChildren(terminals) {
+				latest = terminals;
+				if (uiCtx) render(uiCtx, terminals);
+			},
+			onWake(wake) {
+				pi.sendMessage(
+					{
+						customType: WAKE_TYPE,
+						content: wake.line,
+						display: true,
+						details: { address: wake.address, reason: wake.reason, terminal: wake.terminal },
+					},
+					{ triggerTurn: true, deliverAs: "steer" },
+				);
+			},
+		});
+	};
+
+	const refresh = (ctx: ExtensionContext) => {
+		uiCtx = ctx;
+		if (latest !== undefined) render(ctx, latest);
+	};
+
+	const stop = (): Promise<void> | undefined => {
+		uiCtx = undefined;
+		latest = undefined;
+		const active = watcher;
+		watcher = undefined;
+		return active?.stop();
+	};
+
+	return { start, refresh, stop };
 }
 
 export function createExtension(deps: ExtensionDependencies): ExtensionFactory {
@@ -495,7 +527,7 @@ export function createExtension(deps: ExtensionDependencies): ExtensionFactory {
 		const caller = deps.resolveCaller(env, endpoint);
 		const core = deps.createCore(endpoint);
 		const operations = createOperations({ core, caller });
-		const footer = footerRefresher(core, caller);
+		const monitor = sessionMonitor(core, caller, pi);
 
 		for (const tool of typedTools(operations)) pi.registerTool(tool);
 		pi.registerTool(rawTool(core));
@@ -503,9 +535,9 @@ export function createExtension(deps: ExtensionDependencies): ExtensionFactory {
 		pi.on("before_agent_start", (event) =>
 			caller ? { systemPrompt: `${event.systemPrompt}\n\n${situated(caller)}` } : undefined,
 		);
-		pi.on("session_start", (_event, ctx) => footer.refresh(ctx));
-		pi.on("turn_end", (_event, ctx) => footer.refresh(ctx));
-		pi.on("session_shutdown", () => footer.stop());
+		pi.on("session_start", (_event, ctx) => monitor.start(ctx));
+		pi.on("turn_end", (_event, ctx) => monitor.refresh(ctx));
+		pi.on("session_shutdown", () => monitor.stop());
 	};
 }
 
