@@ -96,6 +96,10 @@ describe("Herdr tools and Pi wiring", () => {
 		if (!found) throw new Error(`No tool named ${name}`);
 		return found;
 	};
+	const toldAbout = (name: string): string => {
+		const found = tool(name);
+		return [found.description, ...(found.promptGuidelines ?? []), JSON.stringify(found.parameters)].join(" ");
+	};
 	const execute = (name: string, params: Record<string, unknown>, signal?: AbortSignal) =>
 		tool(name).execute("test-call", params, signal, undefined, undefined as unknown as ExtensionToolContext);
 	const text = (result: { content: Array<{ type: string; text?: string }> }) => {
@@ -209,14 +213,26 @@ describe("Herdr tools and Pi wiring", () => {
 	it("tells the model to start an agent interactively, since any other start leaves its terminal blank", async () => {
 		load(await core());
 
-		const run = tool("herdr_run");
-		const told = [run.description, ...(run.promptGuidelines ?? []), JSON.stringify(run.parameters)].join(" ");
+		const told = toldAbout("herdr_run");
 
 		// Where the model chooses how to start an agent, the start that shows it working and the ones that hide it are each named.
 		expect(told).toMatch(/argv: \["pi", "the task"\]/);
 		expect(told).toMatch(/one-shot print mode \(`pi -p`, `claude -p`\)/);
 		expect(told).toMatch(/`line` that pipes or redirects/);
 		expect(told).toMatch(/blank while the agent works/);
+	});
+
+	it("tells the model how to fan out across children: start every child first, wait once on children: all, then collect", async () => {
+		load(await core());
+
+		const told = toldAbout("herdr_run");
+
+		// The fan-out pattern names all three steps in order, and steers clear of the false starts: runs that wait, nameless children, and one-by-one waits.
+		expect(told).toMatch(/start every child first.*children: all.*collect/i);
+		expect(told).toMatch(/`name`.*task.*`wait` unset/i);
+		expect(told).toMatch(/wait once with `herdr_wait` \(`children: all`\)/i);
+		expect(told).toMatch(/one child at a time/i);
+		expect(told).toMatch(/`herdr_read` or `herdr_doc_get`/);
 	});
 
 	it("places a run beside this Pi in its tab through the window's labels, when asked", async () => {
@@ -400,7 +416,7 @@ describe("Herdr tools and Pi wiring", () => {
 		await expect(call).rejects.toBeInstanceOf(AbortedError);
 	});
 
-	it("names the terminal Pi runs in, and explains child wakes vs herdr_wait, in the system prompt", async () => {
+	it("names the terminal Pi runs in, and says which child events start a turn on their own and that an agent going idle is not one of them, in the system prompt", async () => {
 		load(await core());
 
 		const result = await beforeAgentStart(
@@ -409,7 +425,7 @@ describe("Herdr tools and Pi wiring", () => {
 		);
 
 		expect(result?.systemPrompt).toBe(
-			"You are Pi.\n\nThis Pi runs inside Herdr Core, as terminal t3. Start, talk to and wait for other programs and agents with the herdr_run, herdr_send, herdr_wait, herdr_read and herdr_list tools, and pass documents between agents with herdr_doc_get and herdr_doc_set: they reach Herdr Core from the host, where the shell may be sandboxed and lack the hc command. When a child blocks, hits an error, finishes or loses its program, a turn starts for you on its own so you can end your turn instead of waiting; herdr_wait stays for when you have nothing else to do. To open another Pi on screen, herdr_run with argv pi and place split, beside this one in its tab; with place tab, in a new tab.",
+			"You are Pi.\n\nThis Pi runs inside Herdr Core, as terminal t3. Start, talk to and wait for other programs and agents with the herdr_run, herdr_send, herdr_wait, herdr_read and herdr_list tools, and pass documents between agents with herdr_doc_get and herdr_doc_set: they reach Herdr Core from the host, where the shell may be sandboxed and lack the hc command. When a child blocks, hits an error, exits or loses its program, a turn starts for you on its own; an agent that finishes its task only goes idle, and starts no turn. Wait for children with herdr_wait (children: all), which ends once none is working. To open another Pi on screen, herdr_run with argv pi and place split, beside this one in its tab; with place tab, in a new tab.",
 		);
 	});
 

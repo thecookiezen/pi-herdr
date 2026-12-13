@@ -190,7 +190,7 @@ function situated(caller: Address): string {
 		`This Pi runs inside Herdr Core, as terminal ${caller}.`,
 		"Start, talk to and wait for other programs and agents with the herdr_run, herdr_send, herdr_wait, herdr_read and herdr_list tools, and pass documents between agents with herdr_doc_get and herdr_doc_set:",
 		"they reach Herdr Core from the host, where the shell may be sandboxed and lack the hc command.",
-		"When a child blocks, hits an error, finishes or loses its program, a turn starts for you on its own so you can end your turn instead of waiting; herdr_wait stays for when you have nothing else to do.",
+		"When a child blocks, hits an error, exits or loses its program, a turn starts for you on its own; an agent that finishes its task only goes idle, and starts no turn. Wait for children with herdr_wait (children: all), which ends once none is working.",
 		"To open another Pi on screen, herdr_run with argv pi and place split, beside this one in its tab; with place tab, in a new tab.",
 	].join(" ");
 }
@@ -247,6 +247,7 @@ function runTool(operations: Operations): ToolDefinition {
 		promptGuidelines: [
 			'Start agents in the background with `herdr_run` (leave `wait` unset), give each a name and an exact scope, and put the task in the run as the agent\'s own argument: `argv: ["pi", "the task"]` starts a Pi on it at once, and a template takes its task after its name. A send to a booting agent can be dropped.',
 			"Start agents interactively, through `herdr_run` with `argv`: never in a one-shot print mode (`pi -p`, `claude -p`), never through a `line` that pipes or redirects what they write. Such a terminal stays blank while the agent works, so under this Pi in Herdr's agents list there is nothing for the person to watch or step into, and a print mode leaves no agent for a second turn.",
+			"For work that splits across children, start every child first with `herdr_run` (each with a `name` and its task, `wait` unset), then wait once with `herdr_wait` (`children: all`) instead of waiting on one child at a time, then collect from each with `herdr_read` or `herdr_doc_get`.",
 			"Run anything slow in a Herdr terminal and wait with `herdr_wait`, so you stay reachable, and clean up what you started: `herdr_kill`, with `remove` once you have the result.",
 			"For a Pi the person will use at the same time, pass place: split beside this Pi, or tab for a new tab. A child that works for this Pi needs no place: it shows under this Pi.",
 		],
